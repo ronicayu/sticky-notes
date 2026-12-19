@@ -347,9 +347,9 @@ final class SlashReplacement: NSObject {
     /// - While the label list is up, arrows, Enter, Tab and Escape drive it.
     /// - Escape otherwise closes the find bar, then ends editing.
     /// - Up on the first line hands over to the host (the title).
-    /// - Enter inside a bullet/ordered/checkbox item continues the list, or
-    ///   strips the marker if the item is empty, exiting the list.
-    /// - Tab indents a list item; anywhere else it keeps its normal meaning.
+    /// - Return, Tab, Shift-Tab and Backspace on a list item or a quote line do
+    ///   what `ListEditing` says; anywhere else they keep their normal meaning.
+    ///   None of it runs while an input method has marked text.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard textView === self.textView else { return false }
 
@@ -386,17 +386,26 @@ final class SlashReplacement: NSObject {
             return true
         }
 
-        guard options.listEditing else { return false }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            return handleListContinuation()
+        guard options.listEditing, !self.textView.hasMarkedText(), let key = Self.listKey(for: commandSelector) else {
+            return false
         }
-        if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            return self.textView.indentSelection(outdent: false)
+        if key == .backspace && !ListEditing.backspaceMayApply(in: self.textView.string, at: self.textView.selectedRange()) {
+            return false
         }
-        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
-            return self.textView.indentSelection(outdent: true)
+        guard let edit = ListEditing.handle(key, in: self.textView.string, selection: self.textView.selectedRange()) else {
+            return false
         }
-        return false
+        return self.textView.perform(edit)
+    }
+
+    private static func listKey(for selector: Selector) -> ListEditing.Key? {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): return .newline
+        case #selector(NSResponder.insertTab(_:)): return .tab
+        case #selector(NSResponder.insertBacktab(_:)): return .backtab
+        case #selector(NSResponder.deleteBackward(_:)): return .backspace
+        default: return nil
+        }
     }
 
     /// Escape with no label list open. Left to AppKit it would pop the system
@@ -414,139 +423,18 @@ final class SlashReplacement: NSObject {
         return true
     }
 
-    // MARK: - Lists
-
-    /// On Enter: if the current line is a list/checkbox item, either continue
-    /// the list with the next marker or — if the item is empty — strip the
-    /// marker and let the regular newline through to exit the list.
-    private func handleListContinuation() -> Bool {
-        let str = textView.string as NSString
-        let selection = textView.selectedRange()
-        let lineRange = str.lineRange(for: NSRange(location: selection.location, length: 0))
-        var lineText = str.substring(with: lineRange)
-        if lineText.hasSuffix("\n") { lineText.removeLast() }
-        let lineNS = lineText as NSString
-
-        // Checkbox: "[indent]- [ ] " or "[indent]- [x] "
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)-[ \t]\[[ xX]\][ \t]?(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let rest = lineNS.substring(with: m.range(at: 2))
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)- [ ] ",
-                emptyItemAbove: "\(indent)- [ ] "
-            )
-        }
-
-        // Bullet: "- " or "* " (with optional indent)
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)([-*])\s(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let bullet = lineNS.substring(with: m.range(at: 2))
-            let rest = lineNS.substring(with: m.range(at: 3))
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)\(bullet) ",
-                emptyItemAbove: "\(indent)\(bullet) "
-            )
-        }
-
-        // Ordered: "1. ", "23. " (with optional indent)
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)(\d+)\.\s(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let numStr = lineNS.substring(with: m.range(at: 2))
-            let rest = lineNS.substring(with: m.range(at: 3))
-            let next = (Int(numStr) ?? 0) + 1
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)\(next). ",
-                emptyItemAbove: "\(indent)\(numStr). "
-            )
-        }
-
-        return false
-    }
-
-    /// `emptyItemAbove` is the prefix of an empty item put above the current one
-    /// when Return is pressed before the end of the marker, where splitting the
-    /// line would cut the marker in two.
-    private func continueOrExitList(lineRange: NSRange,
-                                    prefixLen: Int,
-                                    rest: String,
-                                    continuation: String,
-                                    emptyItemAbove: String) -> Bool {
-        let restTrimmed = rest.trimmingCharacters(in: .whitespaces)
-        let selection = textView.selectedRange()
-
-        let startsInMarker = selection.location - lineRange.location < prefixLen
-
-        if selection.length > 0, startsInMarker {
-            // The selection takes in part of the marker: continuing the list would
-            // leave half a marker behind, so this is a plain Return.
-            return false
-        }
-
-        if restTrimmed.isEmpty {
-            // Empty item — strip the marker so this Enter starts a new line
-            // outside the list, wherever the caret is. Return false so NSTextView
-            // handles the Enter.
-            let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
-            guard textView.shouldChangeText(in: prefixRange, replacementString: "") else { return false }
-            textStorage.replaceCharacters(in: prefixRange, with: "")
-            textView.didChangeText()
-            return false
-        }
-
-        if startsInMarker {
-            let insertRange = NSRange(location: lineRange.location, length: 0)
-            let insertion = emptyItemAbove + "\n"
-            guard textView.shouldChangeText(in: insertRange, replacementString: insertion) else { return false }
-            textStorage.replaceCharacters(in: insertRange, with: insertion)
-            textView.didChangeText()
-            textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
-            return true
-        }
-
-        // Continue the list. Selected text is replaced, as a plain Return would.
-        let insertion = "\n" + continuation
-        guard textView.shouldChangeText(in: selection, replacementString: insertion) else { return false }
-        textStorage.replaceCharacters(in: selection, with: insertion)
-        textView.didChangeText()
-        textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
-        return true
-    }
-
     // MARK: - TodoTextViewDelegate
 
     /// Flip the bracket character (`[ ]` ↔ `[x]`) inside the markdown source
     /// for the checkbox at the given character index. The checkbox visual is
     /// re-rendered when the change reaches `textDidChange`.
     func textViewDidToggleCheckbox(at charIndex: Int) {
-        let str = textStorage.string as NSString
-        guard charIndex < str.length else { return }
-
-        let lineRange = str.lineRange(for: NSRange(location: charIndex, length: 0))
-        let lineNS = str.substring(with: lineRange) as NSString
-        let bracketInLine = lineNS.range(of: "[")
-        guard bracketInLine.location != NSNotFound,
-              bracketInLine.location + 1 < lineNS.length else { return }
-
-        let bracketCharIdx = lineRange.location + bracketInLine.location + 1
-        let current = str.substring(with: NSRange(location: bracketCharIdx, length: 1))
-        let replacement = current.lowercased() == "x" ? " " : "x"
-
-        let range = NSRange(location: bracketCharIdx, length: 1)
+        let blocks = MarkdownBlocks(textStorage.string)
+        guard charIndex >= 0, charIndex <= textStorage.length,
+              let box = blocks.lines[blocks.lineIndex(at: charIndex)].checkbox else { return }
+        let range = NSRange(location: box.location + 1, length: 1)
+        let current = (textStorage.string as NSString).substring(with: range)
+        let replacement = current == " " ? "x" : " "
         guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
         textStorage.replaceCharacters(in: range, with: replacement)
         textView.didChangeText()

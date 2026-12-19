@@ -255,29 +255,24 @@ final class TodoTextView: NSTextView {
         return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: marker) }
     }
 
-    /// Indent and outdent list items. Only claims Tab on a list line so it
-    /// still moves focus everywhere else.
-    func indentSelection(outdent: Bool) -> Bool {
-        guard MarkdownEditing.isListLine(string, selection: selectedRange()) else { return false }
-        return apply { text, selection in
-            outdent
-                ? MarkdownEditing.outdent(text, selection: selection)
-                : MarkdownEditing.indent(text, selection: selection)
-        }
+    /// Run a transform through the undo-aware editing path so ⌘Z still works.
+    private func apply(_ transform: (String, NSRange) -> MarkdownEditing.Edit) -> Bool {
+        perform(transform(string, selectedRange()))
     }
 
-    /// Run a transform through the undo-aware editing path so ⌘Z still works.
-    /// `didChangeText()` drives the delegate's usual restyle-and-save path, so
-    /// there's nothing extra to notify.
-    private func apply(_ transform: (String, NSRange) -> MarkdownEditing.Edit) -> Bool {
-        let edit = transform(string, selectedRange())
-        guard edit.text != string else {
+    /// Make `edit` the text and the selection. Only the range that differs is replaced,
+    /// as one change, so ⌘Z takes back what the key did and nothing else, and only that
+    /// text is restyled. `didChangeText()` drives the delegate's usual restyle-and-save
+    /// path, so there is nothing extra to notify.
+    @discardableResult
+    func perform(_ edit: MarkdownEditing.Edit) -> Bool {
+        let change = edit.change(from: string)
+        guard change.range.length > 0 || !change.replacement.isEmpty else {
             setSelectedRange(edit.selection)
             return true
         }
-        let whole = NSRange(location: 0, length: (string as NSString).length)
-        guard shouldChangeText(in: whole, replacementString: edit.text) else { return false }
-        textStorage?.replaceCharacters(in: whole, with: edit.text)
+        guard shouldChangeText(in: change.range, replacementString: change.replacement) else { return false }
+        textStorage?.replaceCharacters(in: change.range, with: change.replacement)
         didChangeText()
         setSelectedRange(edit.selection)
         return true

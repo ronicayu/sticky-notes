@@ -11,38 +11,29 @@ enum MarkdownEditing {
     struct Edit: Equatable {
         var text: String
         var selection: NSRange
-    }
 
-    /// One level of list indentation. Two spaces keeps a nested item's content
-    /// aligned under a `- ` marker, which is what CommonMark needs to read it
-    /// as a child rather than a sibling.
-    static let indentUnit = "  "
-
-    // MARK: - Indent / outdent
-
-    /// Prefix every line the selection touches with one indent level.
-    static func indent(_ text: String, selection: NSRange) -> Edit {
-        transformLines(text, selection: selection) { line in
-            indentUnit + line
+        /// The one range of `original` that has to be replaced to get `text`, found by
+        /// leaving out what the two share at the start and the end. Replacing only that
+        /// keeps undo to what was typed and leaves the rest of the note unrestyled.
+        func change(from original: String) -> (range: NSRange, replacement: String) {
+            let old = original as NSString
+            let new = text as NSString
+            let limit = min(old.length, new.length)
+            var prefix = 0
+            while prefix < limit && old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+            var suffix = 0
+            while suffix < limit - prefix
+                && old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix) { suffix += 1 }
+            // Never cut a surrogate pair in half.
+            func isLowSurrogate(_ unit: unichar) -> Bool { unit >= 0xDC00 && unit <= 0xDFFF }
+            if prefix > 0 && prefix < old.length && isLowSurrogate(old.character(at: prefix)) { prefix -= 1 }
+            if suffix > 0 && old.length - suffix < old.length && isLowSurrogate(old.character(at: old.length - suffix)) {
+                suffix -= 1
+            }
+            let removed = NSRange(location: prefix, length: old.length - prefix - suffix)
+            let inserted = new.substring(with: NSRange(location: prefix, length: new.length - prefix - suffix))
+            return (removed, inserted)
         }
-    }
-
-    /// Remove one indent level from every line the selection touches. Lines
-    /// with no leading whitespace are left alone.
-    static func outdent(_ text: String, selection: NSRange) -> Edit {
-        transformLines(text, selection: selection) { line in
-            if line.hasPrefix(indentUnit) { return String(line.dropFirst(indentUnit.count)) }
-            if line.hasPrefix("\t") { return String(line.dropFirst()) }
-            if line.hasPrefix(" ") { return String(line.dropFirst()) }
-            return line
-        }
-    }
-
-    /// True when the caret sits on a list item — bullet, ordered, or checkbox.
-    /// Tab only steals focus from the field when there's a list to indent.
-    static func isListLine(_ text: String, selection: NSRange) -> Bool {
-        let line = currentLineText(text, selection: selection)
-        return line.range(of: #"^[ \t]*([-*+]|\d+\.)(\s|$)"#, options: .regularExpression) != nil
     }
 
     // MARK: - Emphasis
@@ -95,106 +86,34 @@ enum MarkdownEditing {
     /// becomes unchecked again. A bullet keeps its indentation on the way.
     static func toggleCheckbox(_ text: String, selection: NSRange) -> Edit {
         let ns = text as NSString
-        let lineRange = ns.lineRange(for: NSRange(location: selection.location, length: 0))
-        var line = ns.substring(with: lineRange)
-        let hadNewline = line.hasSuffix("\n")
-        if hadNewline { line.removeLast() }
+        let blocks = MarkdownBlocks(ns)
+        let line = blocks.lines[blocks.lineIndex(at: min(max(0, selection.location), ns.length))]
 
-        let replacement: String
-        // Same grammar the styler renders, tab separators included —
-        // otherwise a line that looks like a checkbox gets a second
-        // checkbox prefixed onto it.
-        if let match = firstMatch(#"^([ \t]*)-[ \t]\[([ xX])\][ \t]?(.*)$"#, in: line) {
-            let indent = match[1], state = match[2], rest = match[3]
-            let nowChecked = state == " "
-            replacement = "\(indent)- [\(nowChecked ? "x" : " ")] \(rest)"
-        } else if let match = firstMatch(#"^([ \t]*)[-*+] (.*)$"#, in: line) {
-            replacement = "\(match[1])- [ ] \(match[2])"
-        } else if let match = firstMatch(#"^([ \t]*)(.*)$"#, in: line) {
-            replacement = "\(match[1])- [ ] \(match[2])"
+        let replacement: NSRange
+        let inserted: String
+        if let box = line.checkbox {
+            replacement = NSRange(location: box.location + 1, length: 1)
+            inserted = line.isChecked ? " " : "x"
+        } else if line.kind == .bullet, let marker = line.marker {
+            replacement = NSRange(location: NSMaxRange(marker), length: 0)
+            inserted = " [ ]"
         } else {
-            return Edit(text: text, selection: selection)
+            let start = line.indent.location + line.indent.length
+            replacement = NSRange(location: start, length: 0)
+            inserted = "- [ ] "
         }
-
-        let delta = (replacement as NSString).length - (line as NSString).length
-        let updated = ns.replacingCharacters(
-            in: NSRange(location: lineRange.location, length: (line as NSString).length),
-            with: replacement
-        )
+        let updated = ns.replacingCharacters(in: replacement, with: inserted)
         // Keep the caret at the same spot in the text, not the same offset —
         // adding "- [ ] " should carry it along rather than leave it behind.
-        let caret = max(lineRange.location, selection.location + delta)
-        return Edit(text: updated, selection: NSRange(location: caret, length: 0))
+        let delta = (inserted as NSString).length - replacement.length
+        let caret = selection.location >= replacement.location ? selection.location + delta : selection.location
+        return Edit(text: updated, selection: NSRange(location: max(line.range.location, caret), length: 0))
     }
 
     /// Completed and total checkbox counts, or nil when the note has no tasks.
     static func checkboxProgress(in text: String) -> (done: Int, total: Int)? {
-        guard let regex = try? NSRegularExpression(
-            pattern: #"^[ \t]*-[ \t]\[([ xX])\](?:[ \t]|$)"#,
-            options: [.anchorsMatchLines]
-        ) else { return nil }
-
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return nil }
-
-        let done = matches.filter { ns.substring(with: $0.range(at: 1)).lowercased() == "x" }.count
-        return (done, matches.count)
-    }
-
-    // MARK: - Helpers
-
-    /// Apply `transform` to every line the selection touches, and return a
-    /// selection covering the same lines afterwards.
-    private static func transformLines(
-        _ text: String,
-        selection: NSRange,
-        _ transform: (String) -> String
-    ) -> Edit {
-        let ns = text as NSString
-        let blockRange = ns.lineRange(for: selection)
-        let block = ns.substring(with: blockRange)
-
-        let hadTrailingNewline = block.hasSuffix("\n")
-        var lines = block.components(separatedBy: "\n")
-        if hadTrailingNewline { lines.removeLast() }
-
-        let transformed = lines.map(transform)
-        var replacement = transformed.joined(separator: "\n")
-        if hadTrailingNewline { replacement += "\n" }
-
-        let updated = ns.replacingCharacters(in: blockRange, with: replacement)
-        let firstLineDelta = (transformed.first as NSString?)?.length ?? 0
-        let originalFirstLength = (lines.first as NSString?)?.length ?? 0
-
-        if selection.length == 0 {
-            // Caret-only: move it by however much this line grew or shrank,
-            // clamped so outdenting past the margin doesn't push it backwards
-            // into the previous line.
-            let delta = firstLineDelta - originalFirstLength
-            let caret = max(blockRange.location, selection.location + delta)
-            return Edit(text: updated, selection: NSRange(location: caret, length: 0))
-        }
-        return Edit(text: updated,
-                    selection: NSRange(location: blockRange.location, length: (replacement as NSString).length))
-    }
-
-    private static func currentLineText(_ text: String, selection: NSRange) -> String {
-        let ns = text as NSString
-        let location = min(max(0, selection.location), ns.length)
-        return ns.substring(with: ns.lineRange(for: NSRange(location: location, length: 0)))
-    }
-
-    /// Capture groups of the first match, with index 0 as the whole match.
-    private static func firstMatch(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let ns = text as NSString
-        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
-            return nil
-        }
-        return (0..<match.numberOfRanges).map { index in
-            let range = match.range(at: index)
-            return range.location == NSNotFound ? "" : ns.substring(with: range)
-        }
+        let tasks = MarkdownBlocks(text).lines.filter { $0.kind == .task }
+        guard !tasks.isEmpty else { return nil }
+        return (tasks.filter(\.isChecked).count, tasks.count)
     }
 }

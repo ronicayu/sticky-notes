@@ -1,0 +1,651 @@
+import Foundation
+
+/// What each line of a note is, found by one scan of the text. The styler, the list
+/// keys and the checkbox count all read this, so a line means the same thing to
+/// each of them. It is derived from the text whenever it is needed and never kept:
+/// there is no second copy of the note to fall out of step with the first.
+///
+/// Positions are UTF-16 offsets, as `NSString` and `NSTextStorage` count them. The
+/// scan reads the lines the way CommonMark does where that matters for lists
+/// (a deeper marker nests, a fence hides what is inside it, an ordered item that
+/// does not start at 1 cannot interrupt a paragraph), and reads Obsidian's looser
+/// habits where people write them (any leading tab or run of spaces nests).
+/// Text it does not know is a paragraph, and nothing here ever changes the text.
+struct MarkdownBlocks {
+    enum Kind: Equatable {
+        case blank
+        case paragraph
+        case heading(Int)
+        case bullet
+        case ordered
+        case task
+        case quote
+        /// An opening or closing fence line.
+        case fence
+        /// A line inside a fence, or an indented code block.
+        case code
+        case rule
+        case tableRow
+        case frontmatter
+    }
+
+    /// What one level of nesting is made of in a list.
+    enum IndentUnit: Equatable {
+        case tab
+        case spaces(Int)
+
+        var text: String {
+            switch self {
+            case .tab: return "\t"
+            case .spaces(let count): return String(repeating: " ", count: count)
+            }
+        }
+    }
+
+    struct Line {
+        /// The line without its terminator.
+        var range: NSRange
+        /// 0 on the last line when the text does not end with a line break.
+        var terminatorLength: Int
+        var kind: Kind
+        /// The leading spaces and tabs.
+        var indent: NSRange
+        /// Nesting depth of a list item, and of the lines that belong to one. 0 elsewhere.
+        var depth = 0
+        /// The line of the item this one is nested under, or, for a line that is not an
+        /// item itself, the item it belongs to.
+        var parent: Int?
+        /// The bullet, the number with its delimiter, the `>`s or the `#`s.
+        var marker: NSRange?
+        /// Where the text of the item, heading or quote begins: after the marker,
+        /// the spaces that follow it and a task's checkbox.
+        var contentStart: Int
+        /// `[ ]`, `[x]` or `[X]` of a task.
+        var checkbox: NSRange?
+        var isChecked = false
+        /// An ordered item's number as written.
+        var number: Int?
+        /// The bullet character, or the `.` or `)` of an ordered item.
+        var markerCharacter: unichar?
+        /// Index among the items of the same list at the same level.
+        var position = 0
+        /// The line of the first item of that run, for list items.
+        var runStart: Int?
+        /// The depth-0 item this line's list hangs from.
+        var treeRoot: Int?
+        /// A chunk is a stretch of lines that the styler can read without the lines
+        /// around it: a paragraph, a fenced block, a table, or a top-level list
+        /// item with everything nested in it.
+        var startsChunk = false
+
+        var fullRange: NSRange { NSRange(location: range.location, length: range.length + terminatorLength) }
+        var isListItem: Bool { kind == .bullet || kind == .ordered || kind == .task }
+        var isBlank: Bool { kind == .blank }
+        /// A line of an item that is not itself an item: a wrapped line, a second paragraph.
+        var isContinuation: Bool { parent != nil && !isListItem && kind != .blank }
+        var contentRange: NSRange {
+            NSRange(location: contentStart, length: max(0, NSMaxRange(range) - contentStart))
+        }
+    }
+
+    let lines: [Line]
+    let length: Int
+    private let unitByRoot: [Int: IndentUnit]
+
+    // MARK: - Reading
+
+    init(_ text: String, allowsFrontmatter: Bool = true) {
+        self.init(text as NSString, allowsFrontmatter: allowsFrontmatter)
+    }
+
+    init(_ text: NSString, allowsFrontmatter: Bool = true) {
+        var scanner = Scanner(text: text, allowsFrontmatter: allowsFrontmatter)
+        scanner.run()
+        lines = scanner.lines
+        length = text.length
+        unitByRoot = scanner.unitByRoot
+    }
+
+    /// The index of the line that holds `location`. A location at the very end of the
+    /// text is on the last line, which is empty when the text ends with a line break.
+    func lineIndex(at location: Int) -> Int {
+        var low = 0
+        var high = lines.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if lines[middle].range.location <= location { low = middle } else { high = middle - 1 }
+        }
+        return low
+    }
+
+    /// The text that makes one level of nesting in the list `line` belongs to: what
+    /// the first nested item of that list is indented with, or a tab for a list
+    /// with no nested item yet.
+    func indentUnit(forLine line: Int) -> IndentUnit {
+        guard let root = lines[line].treeRoot else { return .tab }
+        return unitByRoot[root] ?? .tab
+    }
+
+    /// The last line that belongs to the item at `line`: its continuation lines and
+    /// everything nested in it. Blank lines between them count when more of the item follows.
+    func lastLine(ofItem line: Int) -> Int {
+        var last = line
+        var index = line + 1
+        while index < lines.count {
+            let candidate = lines[index]
+            if candidate.isBlank { index += 1; continue }
+            guard isInside(candidate, item: line) else { break }
+            last = index
+            index += 1
+        }
+        return last
+    }
+
+    private func isInside(_ line: Line, item: Int) -> Bool {
+        var parent = line.parent
+        while let current = parent {
+            if current == item { return true }
+            parent = lines[current].parent
+        }
+        return false
+    }
+
+    /// The list items at the same level, in the same list, as the item at `line`.
+    func run(containing line: Int) -> [Int] {
+        guard let start = lines[line].runStart else { return [] }
+        var members: [Int] = []
+        for index in start..<lines.count where lines[index].isListItem && lines[index].runStart == start {
+            members.append(index)
+        }
+        return members
+    }
+
+    // MARK: - Chunks
+
+    /// The lines from the chunk before the one holding `range` to the chunk after it,
+    /// as the text range they cover. Whatever an edit can change the reading of is
+    /// inside it.
+    func chunkRange(around range: NSRange) -> NSRange {
+        let first = lineIndex(at: min(range.location, length))
+        let last = lineIndex(at: min(max(range.location, NSMaxRange(range)), length))
+        var low = first
+        while low > 0 && !lines[low].startsChunk { low -= 1 }
+        if low > 0 { low -= 1 }
+        while low > 0 && !lines[low].startsChunk { low -= 1 }
+        var high = last + 1
+        while high < lines.count && !lines[high].startsChunk { high += 1 }
+        if high < lines.count { high += 1 }
+        while high < lines.count && !lines[high].startsChunk { high += 1 }
+        let start = lines[low].range.location
+        let end = high < lines.count ? lines[high].range.location : length
+        return NSRange(location: start, length: end - start)
+    }
+}
+
+// MARK: - Scanner
+
+private struct Scanner {
+    let text: NSString
+    let allowsFrontmatter: Bool
+    var characters: [unichar]
+    var lines: [MarkdownBlocks.Line] = []
+    var unitByRoot: [Int: MarkdownBlocks.IndentUnit] = [:]
+
+    private struct Item {
+        var columns: Int
+        var depth: Int
+        var line: Int
+        var parent: Int?
+    }
+    private struct Sibling {
+        var runStart: Int
+        var position: Int
+        var key: Int
+    }
+
+    private var stack: [Item] = []
+    private var lastSibling: [Int: Sibling] = [:]
+    private var fence: (character: unichar, length: Int, owner: Int?)?
+    private var tableOpen = false
+
+    private static let space: unichar = 0x20
+    private static let tab: unichar = 0x09
+    private static let newline: unichar = 0x0A
+    private static let carriageReturn: unichar = 0x0D
+
+    init(text: NSString, allowsFrontmatter: Bool) {
+        self.text = text
+        self.allowsFrontmatter = allowsFrontmatter
+        characters = [unichar](repeating: 0, count: text.length)
+        if text.length > 0 { text.getCharacters(&characters, range: NSRange(location: 0, length: text.length)) }
+    }
+
+    // MARK: Lines
+
+    private struct Span {
+        var start: Int
+        var end: Int
+        var terminator: Int
+    }
+
+    private func spans() -> [Span] {
+        var result: [Span] = []
+        var start = 0
+        var index = 0
+        while index < characters.count {
+            let unit = characters[index]
+            if unit == Self.newline {
+                result.append(Span(start: start, end: index, terminator: 1))
+                start = index + 1
+            } else if unit == Self.carriageReturn {
+                let crlf = index + 1 < characters.count && characters[index + 1] == Self.newline
+                result.append(Span(start: start, end: index, terminator: crlf ? 2 : 1))
+                if crlf { index += 1 }
+                start = index + 1
+            }
+            index += 1
+        }
+        result.append(Span(start: start, end: characters.count, terminator: 0))
+        return result
+    }
+
+    private func isWhitespace(_ unit: unichar) -> Bool { unit == Self.space || unit == Self.tab }
+
+    /// The first position at or after `from`, up to `end`, that is not a space or a tab.
+    private func skipWhitespace(_ from: Int, _ end: Int) -> Int {
+        var index = from
+        while index < end && isWhitespace(characters[index]) { index += 1 }
+        return index
+    }
+
+    /// Width of the leading whitespace in columns, a tab going to the next multiple of 4.
+    private func columns(from start: Int, to end: Int) -> Int {
+        var width = 0
+        for index in start..<end {
+            width = characters[index] == Self.tab ? (width / 4 + 1) * 4 : width + 1
+        }
+        return width
+    }
+
+    private func isBlank(_ span: Span) -> Bool { skipWhitespace(span.start, span.end) == span.end }
+
+    // MARK: Scan
+
+    mutating func run() {
+        let spans = self.spans()
+        lines.reserveCapacity(spans.count)
+        let frontmatterEnd = allowsFrontmatter ? frontmatterEnd(in: spans) : nil
+        var previousBlank = true
+        var index = 0
+        while index < spans.count {
+            let span = spans[index]
+            var line = MarkdownBlocks.Line(
+                range: NSRange(location: span.start, length: span.end - span.start),
+                terminatorLength: span.terminator, kind: .paragraph,
+                indent: NSRange(location: span.start, length: 0), contentStart: span.start)
+            let wasBlank = previousBlank
+            let previous = lines.last
+
+            if let end = frontmatterEnd, index <= end {
+                line.kind = .frontmatter
+                line.startsChunk = index == 0
+                lines.append(line)
+                previousBlank = index == end
+                index += 1
+                continue
+            }
+            if index == 0 { line.startsChunk = true }
+            if let open = fence {
+                classifyInsideFence(&line, span: span, index: index, open: open)
+                lines.append(line)
+                previousBlank = false
+                index += 1
+                continue
+            }
+            if isBlank(span) {
+                line.kind = .blank
+                line.indent = NSRange(location: span.start, length: span.end - span.start)
+                line.contentStart = span.end
+                lines.append(line)
+                previousBlank = true
+                tableOpen = false
+                index += 1
+                continue
+            }
+
+            classify(&line, span: span, index: index, spans: spans, previous: previous, afterBlank: wasBlank)
+            lines.append(line)
+            previousBlank = false
+            index += 1
+        }
+    }
+
+    /// The line that closes the YAML block opened by a `---` on the first line, if there is one.
+    private func frontmatterEnd(in spans: [Span]) -> Int? {
+        guard let first = spans.first, spans.count > 1, isDashes(first) else { return nil }
+        for index in 1..<spans.count {
+            let span = spans[index]
+            if isDashes(span) || isDots(span) { return index }
+        }
+        return nil
+    }
+
+    private func isDashes(_ span: Span) -> Bool {
+        guard span.end - span.start >= 3 else { return false }
+        for index in span.start..<(span.start + 3) where characters[index] != 0x2D { return false }
+        return skipWhitespace(span.start + 3, span.end) == span.end
+    }
+
+    private func isDots(_ span: Span) -> Bool {
+        guard span.end - span.start >= 3 else { return false }
+        for index in span.start..<(span.start + 3) where characters[index] != 0x2E { return false }
+        return skipWhitespace(span.start + 3, span.end) == span.end
+    }
+
+    // MARK: Fences
+
+    private mutating func classifyInsideFence(
+        _ line: inout MarkdownBlocks.Line, span: Span, index: Int,
+        open: (character: unichar, length: Int, owner: Int?)
+    ) {
+        line.parent = open.owner
+        line.depth = open.owner.map { lines[$0].depth } ?? 0
+        line.treeRoot = open.owner.flatMap { lines[$0].treeRoot }
+        line.kind = .code
+        let start = skipWhitespace(span.start, span.end)
+        var run = 0
+        while start + run < span.end && characters[start + run] == open.character { run += 1 }
+        if run >= open.length && skipWhitespace(start + run, span.end) == span.end {
+            line.kind = .fence
+            fence = nil
+        }
+        line.indent = NSRange(location: span.start, length: start - span.start)
+        line.contentStart = start
+    }
+
+    /// The fence a line opens: its character and length.
+    private func fenceOpening(span: Span, from start: Int) -> (character: unichar, length: Int)? {
+        guard start < span.end else { return nil }
+        let character = characters[start]
+        guard character == 0x60 || character == 0x7E else { return nil }
+        var run = 0
+        while start + run < span.end && characters[start + run] == character { run += 1 }
+        guard run >= 3 else { return nil }
+        if character == 0x60 {
+            for position in (start + run)..<span.end where characters[position] == 0x60 { return nil }
+        }
+        return (character, run)
+    }
+
+    // MARK: Classification
+
+    private mutating func classify(
+        _ line: inout MarkdownBlocks.Line, span: Span, index: Int, spans: [Span],
+        previous: MarkdownBlocks.Line?, afterBlank: Bool
+    ) {
+        let start = skipWhitespace(span.start, span.end)
+        let indentColumns = columns(from: span.start, to: start)
+        line.indent = NSRange(location: span.start, length: start - span.start)
+        line.contentStart = start
+        let inList = !stack.isEmpty
+        let previousIsParagraph = previous?.kind == .paragraph && previous?.parent == nil && !afterBlank
+        // CommonMark reads a line indented by four columns with no list open as code, even if it
+        // starts with a marker. People who indent a list item mean a list item, so a marker wins.
+        let blockIndentOK = indentColumns < 4 || (inList && indentColumns > 0)
+
+        if blockIndentOK, let opening = fenceOpening(span: span, from: start) {
+            line.kind = .fence
+            line.marker = NSRange(location: start, length: opening.length)
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            fence = (opening.character, opening.length, line.parent)
+            tableOpen = false
+            return
+        }
+        if blockIndentOK, let level = headingLevel(span: span, from: start) {
+            line.kind = .heading(level)
+            line.marker = NSRange(location: start, length: level)
+            line.contentStart = skipWhitespace(start + level, span.end)
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            tableOpen = false
+            return
+        }
+        if blockIndentOK, isRule(span: span, from: start, afterParagraph: previousIsParagraph) {
+            line.kind = .rule
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            tableOpen = false
+            return
+        }
+        if let item = listMarker(span: span, from: start, indentColumns: indentColumns, previousIsParagraph: previousIsParagraph) {
+            classifyItem(&line, item: item, span: span, index: index, indentColumns: indentColumns)
+            tableOpen = false
+            return
+        }
+        if blockIndentOK, start < span.end, characters[start] == 0x3E {
+            line.kind = .quote
+            var cursor = start
+            while true {
+                cursor += 1
+                if cursor < span.end && characters[cursor] == Self.space { cursor += 1 }
+                let next = skipWhitespace(cursor, span.end)
+                guard next < span.end, characters[next] == 0x3E else { break }
+                cursor = next
+            }
+            line.marker = NSRange(location: start, length: cursor - start)
+            line.contentStart = cursor
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            tableOpen = false
+            return
+        }
+        if blockIndentOK, isTableRow(span: span, index: index, spans: spans, afterBlank: afterBlank) {
+            line.kind = .tableRow
+            tableOpen = true
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            return
+        }
+        tableOpen = false
+        if indentColumns >= 4 && !inList && (afterBlank || previous == nil || previous?.kind == .code) {
+            line.kind = .code
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            return
+        }
+        line.kind = .paragraph
+        attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+    }
+
+    private func headingLevel(span: Span, from start: Int) -> Int? {
+        var level = 0
+        while start + level < span.end && characters[start + level] == 0x23 { level += 1 }
+        guard level >= 1 && level <= 6 else { return nil }
+        let after = start + level
+        guard after == span.end || isWhitespace(characters[after]) else { return nil }
+        return level
+    }
+
+    private func isRule(span: Span, from start: Int, afterParagraph: Bool) -> Bool {
+        guard start < span.end else { return false }
+        let character = characters[start]
+        guard character == 0x2D || character == 0x2A || character == 0x5F else { return false }
+        var count = 0
+        for index in start..<span.end {
+            let unit = characters[index]
+            if unit == character { count += 1 } else if !isWhitespace(unit) { return false }
+        }
+        guard count >= 3 else { return false }
+        // Unbroken dashes right under a paragraph underline it as a heading.
+        if character == 0x2D && afterParagraph {
+            var last = span.end
+            while last > start && isWhitespace(characters[last - 1]) { last -= 1 }
+            return last - start != count
+        }
+        return true
+    }
+
+    private func isTableRow(span: Span, index: Int, spans: [Span], afterBlank: Bool) -> Bool {
+        var hasPipe = false
+        for position in span.start..<span.end where characters[position] == 0x7C { hasPipe = true; break }
+        guard hasPipe else { return false }
+        if tableOpen && !afterBlank { return true }
+        guard index + 1 < spans.count else { return false }
+        return isDelimiterRow(spans[index + 1])
+    }
+
+    private func isDelimiterRow(_ span: Span) -> Bool {
+        var sawDash = false
+        for position in span.start..<span.end {
+            switch characters[position] {
+            case 0x2D: sawDash = true
+            case 0x7C, 0x3A, Self.space, Self.tab: continue
+            default: return false
+            }
+        }
+        return sawDash
+    }
+
+    // MARK: Items
+
+    private struct Marker {
+        var kind: MarkdownBlocks.Kind
+        var marker: NSRange
+        var contentStart: Int
+        var checkbox: NSRange?
+        var checked: Bool
+        var number: Int?
+        var character: unichar
+    }
+
+    private func listMarker(span: Span, from start: Int, indentColumns: Int, previousIsParagraph: Bool) -> Marker? {
+        guard start < span.end else { return nil }
+        let first = characters[start]
+        var markerEnd = start
+        var kind = MarkdownBlocks.Kind.bullet
+        var number: Int?
+        if first == 0x2D || first == 0x2A || first == 0x2B {
+            markerEnd = start + 1
+        } else if first >= 0x30 && first <= 0x39 {
+            var digits = 0
+            var value = 0
+            while start + digits < span.end, characters[start + digits] >= 0x30, characters[start + digits] <= 0x39, digits < 10 {
+                value = value * 10 + Int(characters[start + digits] - 0x30)
+                digits += 1
+            }
+            guard digits <= 9, start + digits < span.end else { return nil }
+            let delimiter = characters[start + digits]
+            guard delimiter == 0x2E || delimiter == 0x29 else { return nil }
+            markerEnd = start + digits + 1
+            kind = .ordered
+            number = value
+        } else {
+            return nil
+        }
+        guard markerEnd == span.end || isWhitespace(characters[markerEnd]) else { return nil }
+        let contentStart = skipWhitespace(markerEnd, span.end)
+        let empty = contentStart == span.end
+        if stack.isEmpty && previousIsParagraph {
+            // A list can interrupt a paragraph only when it is not empty and, if ordered, starts at 1.
+            if empty { return nil }
+            if kind == .ordered && number != 1 { return nil }
+        }
+        var marker = Marker(
+            kind: kind, marker: NSRange(location: start, length: markerEnd - start), contentStart: contentStart,
+            checkbox: nil, checked: false, number: number, character: characters[markerEnd - 1])
+        if kind == .bullet, contentStart + 3 <= span.end,
+           characters[contentStart] == 0x5B, characters[contentStart + 2] == 0x5D {
+            let state = characters[contentStart + 1]
+            let tail = contentStart + 3
+            if (state == Self.space || state == 0x78 || state == 0x58),
+               tail == span.end || isWhitespace(characters[tail]) {
+                marker.kind = .task
+                marker.checkbox = NSRange(location: contentStart, length: 3)
+                marker.checked = state != Self.space
+                marker.contentStart = skipWhitespace(tail, span.end)
+            }
+        }
+        return marker
+    }
+
+    private mutating func classifyItem(
+        _ line: inout MarkdownBlocks.Line, item: Marker, span: Span, index: Int, indentColumns: Int
+    ) {
+        while let top = stack.last, top.columns > indentColumns { stack.removeLast() }
+        var depth = 0
+        var parent: Int?
+        if let top = stack.last, top.columns == indentColumns {
+            depth = top.depth
+            parent = top.parent
+            stack.removeLast()
+        } else if let top = stack.last {
+            depth = top.depth + 1
+            parent = top.line
+        } else {
+            lastSibling.removeAll()
+        }
+        stack.append(Item(columns: indentColumns, depth: depth, line: index, parent: parent))
+
+        let key = Int(item.character) + (item.kind == .ordered ? 1000 : 0)
+        let parentKey = parent ?? -1
+        if let sibling = lastSibling[parentKey], sibling.key == key {
+            line.position = sibling.position + 1
+            line.runStart = sibling.runStart
+        } else {
+            line.position = 0
+            line.runStart = index
+        }
+        lastSibling[parentKey] = Sibling(runStart: line.runStart ?? index, position: line.position, key: key)
+
+        line.kind = item.kind
+        line.depth = depth
+        line.parent = parent
+        line.marker = item.marker
+        line.contentStart = item.contentStart
+        line.checkbox = item.checkbox
+        line.isChecked = item.checked
+        line.number = item.number
+        line.markerCharacter = item.character
+        let root = parent.flatMap { lines[$0].treeRoot } ?? (line.runStart ?? index)
+        line.treeRoot = root
+        line.startsChunk = depth == 0
+
+        if depth == 1, unitByRoot[root] == nil, let parent = parent {
+            unitByRoot[root] = unit(ofChild: line.indent, under: lines[parent].indent)
+        }
+    }
+
+    private func unit(ofChild child: NSRange, under parent: NSRange) -> MarkdownBlocks.IndentUnit {
+        var offset = 0
+        while offset < parent.length, offset < child.length,
+              characters[parent.location + offset] == characters[child.location + offset] { offset += 1 }
+        let extra = NSRange(location: child.location + offset, length: child.length - offset)
+        if extra.length == 0 { return .tab }
+        if characters[extra.location] == Self.tab { return .tab }
+        return .spaces(extra.length)
+    }
+
+    /// Places a line that is not an item inside the open list when it belongs to it, and ends
+    /// the list when it does not.
+    private mutating func attach(
+        _ line: inout MarkdownBlocks.Line, columns: Int, afterBlank: Bool, previous: MarkdownBlocks.Line?
+    ) {
+        var owner: Item?
+        if !stack.isEmpty {
+            // Text right under an item carries on its paragraph, however far it is indented.
+            let carriesOn = !afterBlank && line.kind == .paragraph
+                && (previous?.isListItem == true || previous?.kind == .paragraph)
+            if carriesOn {
+                owner = stack.last
+            } else if columns > 0 {
+                owner = stack.last { $0.columns < columns }
+            }
+        }
+        if let owner = owner {
+            line.parent = owner.line
+            line.depth = owner.depth
+            line.treeRoot = lines[owner.line].treeRoot
+            return
+        }
+        if !stack.isEmpty {
+            stack.removeAll()
+            lastSibling.removeAll()
+        }
+        line.startsChunk = afterBlank
+    }
+}

@@ -50,11 +50,11 @@ import XCTest
 
     func testTheDailyEditorIndentsAListItemOnTab() {
         let editor = makeEditor(options: .daily)
-        type("- one", into: editor)
+        type("- one\n- two", into: editor)
 
         XCTAssertTrue(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
 
-        XCTAssertEqual(editor.textView.string, "  - one")
+        XCTAssertEqual(editor.textView.string, "- one\n\t- two")
     }
 
     func testTheDailyEditorOffersTheSlashMenuAndTheFindBar() {
@@ -88,7 +88,7 @@ import XCTest
 
         XCTAssertTrue(pressEnter(in: editor, selecting: selected))
 
-        XCTAssertEqual(editor.textView.string, "1. \n2. \n2. two")
+        XCTAssertEqual(editor.textView.string, "1. \n2. \n3. two")
     }
 
     func testReturnAtTheStartOfAnItemInsertsAnEmptyItemAboveAndKeepsTheMarkerWhole() {
@@ -98,7 +98,7 @@ import XCTest
             ("  - foo", 0, "  - \n  - foo"),
             ("  - foo", 3, "  - \n  - foo"),
             ("- [ ] foo", 3, "- [ ] \n- [ ] foo"),
-            ("3. foo", 1, "3. \n3. foo")
+            ("3. foo", 1, "3. \n4. foo")
         ] {
             let editor = makeEditor(options: .note)
             type(text, into: editor, caret: caret)
@@ -123,13 +123,14 @@ import XCTest
         XCTAssertEqual(editor.textView.string, "- \n- foo")
     }
 
-    func testReturnOnAnEmptyItemStillLeavesTheList() {
+    func testReturnOnAnEmptyItemLeavesTheListInOneStep() {
         let editor = makeEditor(options: .note)
         type("- one\n- ", into: editor)
 
-        XCTAssertFalse(pressEnter(in: editor))
+        XCTAssertTrue(pressEnter(in: editor))
 
-        XCTAssertEqual(editor.textView.string, "- one\n")
+        XCTAssertEqual(editor.textView.string, "- one\n\n")
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 7, length: 0))
     }
 
     /// What the text view does with Return, as AppKit runs it: the editor is asked
@@ -173,7 +174,7 @@ import XCTest
             ("- ", 2, "\n"),
             ("- [ ] ", 0, "\n"),
             ("1. ", 1, "\n"),
-            ("- a\n  - ", 4, "- a\n\n")
+            ("- a\n  - ", 4, "- a\n- ")
         ] {
             let editor = makeEditor(options: .note)
             type(text, into: editor, caret: caret)
@@ -429,13 +430,13 @@ import XCTest
         }
     }
 
-    func testEnterOnAnEmptyItemEndsTheListAndLeavesTheNewlineToTheTextView() {
+    func testEnterOnAnEmptyItemEndsTheList() {
         let editor = makeEditor()
         type("- milk\n- ", into: editor)
 
-        XCTAssertFalse(pressEnter(in: editor))
+        XCTAssertTrue(pressEnter(in: editor))
 
-        XCTAssertEqual(editor.textView.string, "- milk\n")
+        XCTAssertEqual(editor.textView.string, "- milk\n\n")
     }
 
     func testEnterOutsideAListIsLeftAlone() {
@@ -454,11 +455,11 @@ import XCTest
         XCTAssertFalse(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
     }
 
-    func testTabIndentsAListLineButNotOtherText() {
+    func testTabNestsAListLineUnderTheOneAboveButNotOtherText() {
         let editor = makeEditor()
-        type("- milk", into: editor)
+        type("- milk\n- eggs", into: editor)
         XCTAssertTrue(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
-        XCTAssertEqual(editor.textView.string, "  - milk")
+        XCTAssertEqual(editor.textView.string, "- milk\n\t- eggs")
 
         let plain = makeEditor()
         type("plain", into: plain)
