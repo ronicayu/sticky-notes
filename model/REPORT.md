@@ -318,3 +318,28 @@ $R DailyDocument.tla --config d-failure.cfg --view daily-doc-view.mjs --out out-
 ```
 
 Use a new `--out` folder for each run.
+
+## 10. A second Mac that nobody types on (model (c), `IdleMacs.tla`)
+
+**Finding.** Both Macs may have the app open at once. Models (a) and (b) treat Mac B as the file system only, so a B that runs the app but is never typed on was not checked. That B runs the same conflict sweep and duplicate heal as the Mac that is typed on, at launch, on every file event and on a timer. B's write lineage is empty for a note it never wrote, so it cannot tell A's older saves from another writer's text: when iCloud keeps an older save of A as a conflict version, B merges two texts of A into a "Conflicted copy" block, writes it, marks the version resolved and removes it, and iCloud uploads all of that from a Mac where nobody typed. Model (c) shows this in 5 steps (`NoWriteWithoutLocalEdit`) and 7 steps (`NoConflictBlock`): A types `a` and `b`, iCloud keeps A's older save `a` as a conflict version, B hears of it and resolves it.
+
+The rule that follows: a note file is written only because of an action on that note on this Mac. A Mac with no local edit merges versions and duplicates in memory, shows the merge, and writes, marks and removes nothing until its first local edit.
+
+`IdleMacs.tla` is a separate module on purpose: a second app instance inside `NoteDocument.tla` would multiply every config's state space, and the 81 existing configs must keep their results. It reuses `LineMerge.tla`. Per Mac it holds the file, the cloud revision it derives from, a pending upload, a write lineage (machine-local, empty for B), an "edited here" bit and a "my write also removes the versions" bit. The cloud keeps one other version at a time (a conflict version or a numbered duplicate). iCloud's faults are the hypothesis H1 (an older save of A kept as a version, or as a numbered duplicate, `MAX_FAULTS`) and a stale upload that becomes a conflict version (`MAX_CONFLICTS`). A's rule for a version (drop an own earlier save while its newest text is in the file; the file or the version wins by date; the lineage ends when a download takes text that lacks lines of A's) is a reduction of the sweep of `NoteDocument.tla`. `ALLOW_OLD_IDLE_WRITES = TRUE` lets B resolve like a Mac that was typed on.
+
+| Config | Switches | Result | States |
+| --- | --- | --- | --- |
+| `n-idle-mac` | owner's scenario, B idle, `ALLOW_OLD_IDLE_WRITES = FALSE` | `TypeOK`, `NoWriteWithoutLocalEdit`, `NoConflictBlock`, `TypedTextKept` hold | 1,176 |
+| `n-idle-mac-live` | the same under fairness | the four rules and `VersionsResolved` (a version iCloud keeps is eventually resolved) hold | 1,176 |
+| `n-idle-mac-b-types` | B's person later types a line (`ALLOW_B_TYPES`), one fault, one conflict | `NoWriteWithoutLocalEdit` (B writes only after that edit) and `TypedTextKept` hold; `NoConflictBlock` is not asked, because a block of the two Macs' typing is warranted | 52,130 |
+| `regress-note-idle-writes` | `ALLOW_OLD_IDLE_WRITES = TRUE` | `NoWriteWithoutLocalEdit` breaks (5 steps) and `NoConflictBlock` breaks (7 steps); the run stops at the first break | 67 at the stop |
+
+`run-all.sh` also checks that `regress-note-idle-writes` holds with its switch FALSE (it does, with the 55 other regress configs), and every config of models (a) and (b) gives the result of `out-v7/` (the same 81 outcomes, the same 8 single-switch regress configs that hold because a newer fix hides the old bug). Total: 85 configs; the largest is still `n-restore-sweep`.
+
+**Remaining assumptions.**
+
+- Models (a) and (b) describe the Mac that is typed on. In their configs a sweep or heal may run before the first edit and write; in the code since this change it does not. The behaviours removed make their safety rules easier to hold, and `ConflictVersionsMerged` and `ConflictSweep` there are read as "on a Mac with a local edit". They were not rerun with the idle rule inside them.
+- B's in-memory merge has no lineage either, so B's window can show a block that A would have dropped as its own older save. B writes it only when its person types before A resolves the version. Closing that needs a way to tell A's older saves from B's other side, which the code cannot see.
+- iCloud's first fault (H1) is a hypothesis, as in the first report. The idle B makes the race worse when it is true; the rule makes B harmless when it is false.
+- A held merge is dropped when the file changes (its fingerprint) or when the sweep finds no version for the file. A version that iCloud removes without changing the file leaves a held merge on screen until the next sweep (at most 60 s for a note, the next file event for the daily note).
+- Not modelled: duplicate ids (held as two notes in memory, the id written with the first edit of the copy), the welcome note (created only when the vault folders hold no file at all, placeholders included), the trash purge (only files this Mac moved there) and the JSON migration, which is for vaults of the old format and does not race with typing.

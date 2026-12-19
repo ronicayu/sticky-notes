@@ -19,6 +19,7 @@ in `out-v3/`.
 | `LineMerge.tla` | Text operators shared by both models: `Covered`, `Superset`, `MergeVersions`, `MergeBodies`, `ThreeWay`, `NoRepeat` |
 | `NoteDocument.tla` | Model (a): one note in Obsidian vault mode, vault in iCloud Drive |
 | `DailyDocument.tla` | Model (b): today's daily note across midnight, this Mac plus the other Mac through iCloud |
+| `IdleMacs.tla` | Model (c): two Macs with the app open, A typed on and B idle, both running the sweep and heal; `ALLOW_OLD_IDLE_WRITES` brings back B writing without a local edit (REPORT.md section 10) |
 | `n-*.cfg`, `d-*.cfg`, `regress-*.cfg` | Configs; `regress-note-*` and `regress-daily-*` are the faithfulness configs (one per fixed bug, N1-N6 included) |
 | `note-doc-view.mjs`, `daily-doc-view.mjs` | Chart views |
 | `out-v6/<config>/` | `report.md`, `chart.mmd`, `tlc.out` of every config on the fixed code (`out-v3/` is the run of `c16cef1`) |
