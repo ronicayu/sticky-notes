@@ -111,7 +111,9 @@ import XCTest
 
         // No window is key here, so the menu has nothing to act on.
         note.update()
-        XCTAssertTrue(note.items.filter { !$0.isSeparatorItem }.allSatisfy { !$0.isEnabled })
+        let noteItems = note.items.filter { !$0.isSeparatorItem && $0.title != "Actions…" }
+        XCTAssertTrue(noteItems.allSatisfy { !$0.isEnabled })
+        XCTAssertEqual(note.items.first { $0.title == "Actions…" }?.isEnabled, true, "the palette also has app commands")
     }
 
     /// A shortcut used twice in the main menu would only ever run the first, and

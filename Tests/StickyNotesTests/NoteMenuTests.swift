@@ -88,6 +88,7 @@ import XCTest
 
     func testTheMenuListsTheStickiesShortcuts() throws {
         let expected: [(String, String, NSEvent.ModifierFlags)] = [
+            ("Actions…", "k", .command),
             ("Find in Note", "f", .command),
             ("Labels…", "l", [.command, .option]),
             ("Yellow", "1", .command), ("Pink", "2", .command), ("Orange", "3", .command),
@@ -120,10 +121,22 @@ import XCTest
     func testEveryItemIsDisabledWhenNoNoteIsKey() {
         keyNote = nil
         menu.update()
-        for item in menu.items where !item.isSeparatorItem {
+        for item in menu.items where !item.isSeparatorItem && item.title != "Actions…" {
             XCTAssertFalse(item.isEnabled, "\(item.title) is enabled with no key note")
             XCTAssertEqual(item.state, .off, item.title)
         }
+    }
+
+    /// The palette has app commands that need no note, so it opens from anywhere.
+    func testTheActionsItemIsEnabledWithNoKeyNoteAndOpensThePalette() throws {
+        var opened = 0
+        let own = NoteMenu(keyNote: { nil }, showActions: { opened += 1 })
+        let ownMenu = own.makeMenu()
+        ownMenu.update()
+        let actions = try XCTUnwrap(ownMenu.items.first { $0.title == "Actions…" })
+        XCTAssertTrue(actions.isEnabled)
+        ownMenu.performActionForItem(at: try XCTUnwrap(ownMenu.items.firstIndex(of: actions)))
+        XCTAssertEqual(opened, 1)
     }
 
     func testItemsAreEnabledForAKeyNoteAndCheckTheCurrentColourFloatLevelAndCollapse() throws {

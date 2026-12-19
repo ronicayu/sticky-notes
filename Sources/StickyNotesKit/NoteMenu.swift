@@ -36,6 +36,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
     private let canCycle: () -> Bool
     private let cycle: (Int) -> Void
     private let currentEvent: () -> NSEvent?
+    private let showActions: () -> Void
 
     /// `canCycle` and `cycle` walk the desk's visible note windows. `currentEvent`
     /// is the event that is running an action, for telling a held key from a press.
@@ -47,7 +48,8 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         keyWindow: (() -> NSWindow?)? = nil,
         canCycle: @escaping () -> Bool = { false },
         cycle: @escaping (Int) -> Void = { _ in },
-        currentEvent: (() -> NSEvent?)? = nil
+        currentEvent: (() -> NSEvent?)? = nil,
+        showActions: @escaping () -> Void = {}
     ) {
         self.keyNote = keyNote
         self.keyDaily = keyDaily
@@ -55,6 +57,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         self.canCycle = canCycle
         self.cycle = cycle
         self.currentEvent = currentEvent ?? { NSApp.currentEvent }
+        self.showActions = showActions
         super.init()
     }
 
@@ -79,6 +82,9 @@ extension DailyNoteWindowController: NoteMenuChrome {}
     func makeMenu() -> NSMenu {
         let menu = NSMenu(title: "Note")
 
+        let actions = add("Actions…", #selector(showActionPalette), key: "k", to: menu)
+        actions.identifier = ActionPalette.excludedIdentifier
+        menu.addItem(.separator())
         add("Find in Note", #selector(find), key: "f", to: menu)
         add("Labels…", #selector(showLabels), key: "l", modifiers: [.command, .option], to: menu)
         menu.addItem(.separator())
@@ -86,6 +92,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         for (index, color) in NoteMenu.colors.enumerated() {
             let item = add(color.displayName, #selector(pickColor(_:)), key: String(index + 1), to: menu)
             item.tag = index
+            item.representedObject = ActionPalette.Title("Color: \(color.displayName)")
             item.image = NoteWindowController.colorSwatch(for: color)
         }
         menu.addItem(.separator())
@@ -114,6 +121,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
 
     // MARK: - Actions
 
+    @objc private func showActionPalette() { showActions() }
     @objc private func find() { keyChrome?.showFindBar() }
     @objc private func showLabels() { keyNote()?.showLabelMenu() }
     @objc private func toggleCollapse() {
@@ -155,6 +163,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
     // MARK: - Validation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(showActionPalette) { return true }
         if item.action == #selector(nextNote) || item.action == #selector(previousNote) {
             return canCycle()
         }

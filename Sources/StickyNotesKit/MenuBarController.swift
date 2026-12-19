@@ -47,7 +47,8 @@ import KeyboardShortcuts
             keyNote: { [weak desk] in desk?.focusedController() },
             keyDaily: { [weak desk] in desk?.focusedDailyNote() },
             canCycle: { [weak desk] in desk?.canCycleNotes ?? false },
-            cycle: { [weak desk] step in desk?.cycleNotes(by: step) }
+            cycle: { [weak desk] step in desk?.cycleNotes(by: step) },
+            showActions: { [weak desk] in desk?.toggleActionPalette() }
         )
         super.init()
     }
@@ -68,7 +69,15 @@ import KeyboardShortcuts
     func install() {
         installMainMenu()
         setupMenuBar()
+        desk.paletteMenus = { [weak self] in
+            guard let self = self else { return [] }
+            self.refreshStatusItems()
+            return self.paletteMenuList
+        }
     }
+
+    /// The menus the ⌘K palette lists: the Note and View menus, and the menu bar menu.
+    private var paletteMenuList: [NSMenu] = []
 
     /// Follow the store's health so a failing write shows in the menu bar icon.
     func startObservingStorageHealth() {
@@ -119,8 +128,10 @@ import KeyboardShortcuts
         mainMenu.addItem(editMenuItem)
 
         let noteMenuItem = NSMenuItem()
-        noteMenuItem.submenu = noteMenu.makeMenu()
+        let noteSubmenu = noteMenu.makeMenu()
+        noteMenuItem.submenu = noteSubmenu
         mainMenu.addItem(noteMenuItem)
+        paletteMenuList = [noteSubmenu]
 
         // Text size follows the platform convention rather than hiding in
         // Settings — it is the shortcut people already know.
@@ -134,6 +145,7 @@ import KeyboardShortcuts
         sourceItem.keyEquivalentModifierMask = [.command, .option]
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
+        paletteMenuList.append(viewMenu)
 
         NSApp.mainMenu = mainMenu
     }
@@ -199,6 +211,7 @@ import KeyboardShortcuts
         showChord(.hideAll, on: hideAllItem)
 
         showLabelsItem = NSMenuItem(title: "Show Labels", action: nil, keyEquivalent: "")
+        showLabelsItem.identifier = ActionPalette.excludedIdentifier
         notesMenu.addItem(showLabelsItem)
 
         notesMenu.addItem(.separator())
@@ -234,6 +247,7 @@ import KeyboardShortcuts
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         statusItem.menu = menu
+        paletteMenuList.append(menu)
     }
 
     /// Menu construction runs on the main thread; the library's helper is
@@ -257,6 +271,11 @@ import KeyboardShortcuts
 
     func menuWillOpen(_ menu: NSMenu) {
         KeyboardShortcuts.disable(MenuBarController.menuShortcuts)
+        refreshStatusItems()
+    }
+
+    /// Bring the menu bar menu's titles and states up to date.
+    private func refreshStatusItems() {
         hideAllItem.title = desk.notesHidden ? "Show All Notes" : "Hide All Notes"
         hideAllItem.isEnabled = desk.hasWindows
         statusSourceItem.state = desk.showsMarkdownSource ? .on : .off

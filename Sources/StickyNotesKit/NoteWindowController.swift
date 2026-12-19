@@ -1195,11 +1195,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         placement.raisedWhileKey = false
         // A hotkey misfire leaves an untouched empty note on the desk forever.
         // Sweep it up when focus moves on, but only if nothing was ever typed.
+        // The action palette takes focus for a moment and gives it back.
         if isAbandonedCapture {
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.isAbandonedCapture else { return }
-                self.discardAbandonedCapture(offeringUndo: true)
-            }
+            if !keepsFocusForPalette() { sweepIfAbandoned() }
             return
         }
         updateAlpha()
@@ -1246,6 +1244,18 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             self.isHiding = false
             self.window?.orderOut(nil)
             self.updateAlpha()
+        }
+    }
+
+    /// True while the action palette is open over this note, so losing key to it
+    /// is not the person moving on.
+    var keepsFocusForPalette: () -> Bool = { false }
+
+    /// Discard the note after this run-loop turn if it is still untouched.
+    func sweepIfAbandoned() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isAbandonedCapture else { return }
+            self.discardAbandonedCapture(offeringUndo: true)
         }
     }
 
