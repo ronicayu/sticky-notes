@@ -226,6 +226,25 @@ import XCTest
         XCTAssertEqual(try button(labelled: "Archive note", in: controller).accessibilityRole(), .button)
     }
 
+    func testEveryChromeButtonHasAHitAreaOfAtLeast24PointsInsideItsParent() throws {
+        let controller = try open(labels: ["work"])
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        for label in ["Collapse note", "Color and float level", "Archive note", "Labels"] {
+            let button = try button(labelled: label, in: controller)
+            let parent = try XCTUnwrap(button.superview)
+            // Clicks reach a button only where it overlaps its parent.
+            let reachable = button.frame.intersection(parent.bounds)
+            XCTAssertGreaterThanOrEqual(reachable.width, CGFloat(24), label)
+            XCTAssertGreaterThanOrEqual(reachable.height, CGFloat(24), label)
+        }
+    }
+
+    func testTheArchiveButtonIsCalledArchiveAndIsNotATrashCan() throws {
+        let archive = try button(labelled: "Archive note", in: try open())
+        XCTAssertEqual(archive.toolTip, "Archive")
+    }
+
     // MARK: - Resize grip
 
     func testTheResizeGripResizesByActionAndKeepsTheTopLeftCorner() throws {

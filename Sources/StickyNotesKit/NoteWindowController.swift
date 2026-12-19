@@ -88,7 +88,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     private let dragZone: NoteDragZone
     private let expandButton: NSButton
-    private let trashButton: NSButton
+    private let archiveButton: NSButton
     private let colorButton: NSButton
     let titleField: FlushLeftTextField            // editable; visible expanded
     private let titleLabel: CenteredTitleLabel    // read-only; visible collapsed
@@ -144,15 +144,18 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         closeThroughDocument(.discard, offeringUndo: offeringUndo)
     }
 
-    /// Height of the chrome strip when expanded.
-    static let chromeHeight: CGFloat = 22
+    /// Side of a chrome button's hit area. The glyph inside stays small.
+    static let chromeHitSize: CGFloat = 24
+    /// Height of the chrome strip when expanded: tall enough that a chrome
+    /// button's whole hit area is inside it.
+    static let chromeHeight: CGFloat = chromeHitSize
     /// Height of the title row sitting below the chrome when expanded: 28 at the
     /// default text size, taller when a large title would not fit in it.
     static func titleRowHeight(for font: NSFont) -> CGFloat {
         max(28, ceil(font.ascender - font.descender + font.leading) + 4)
     }
     /// Window height when collapsed (matches the chrome strip exactly).
-    static let collapsedHeight: CGFloat = 22
+    static let collapsedHeight: CGFloat = chromeHitSize
 
     private static let humanDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -229,10 +232,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             symbol: layout.collapsed ? "chevron.down" : "chevron.up",
             tooltip: "Collapse / expand"
         )
-        trashButton = NoteWindowController.makeChromeButton(
-            symbol: "trash",
-            tooltip: "Archive note"
+        archiveButton = NoteWindowController.makeChromeButton(
+            symbol: "archivebox",
+            tooltip: "Archive"
         )
+        archiveButton.setAccessibilityLabel("Archive note")
         colorButton = NoteWindowController.makeChromeButton(
             symbol: "paintpalette",
             tooltip: "Color and float level"
@@ -320,7 +324,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         backgroundView.addSubview(resizeGrip)
         dragZone.addSubview(colorButton)
         dragZone.addSubview(expandButton)
-        dragZone.addSubview(trashButton)
+        dragZone.addSubview(archiveButton)
 
         let initialChromeHeight: CGFloat = layout.collapsed
             ? NoteWindowController.collapsedHeight
@@ -350,20 +354,20 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
             // Top-right buttons in the drag zone (visible only when focused).
             // Order from right to left: trash, color (t-shirt), expand.
-            trashButton.trailingAnchor.constraint(equalTo: dragZone.trailingAnchor, constant: -7),
-            trashButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            trashButton.widthAnchor.constraint(equalToConstant: 13),
-            trashButton.heightAnchor.constraint(equalToConstant: 13),
+            archiveButton.trailingAnchor.constraint(equalTo: dragZone.trailingAnchor, constant: -2),
+            archiveButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
+            archiveButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            archiveButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            colorButton.trailingAnchor.constraint(equalTo: trashButton.leadingAnchor, constant: -6),
+            colorButton.trailingAnchor.constraint(equalTo: archiveButton.leadingAnchor),
             colorButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            colorButton.widthAnchor.constraint(equalToConstant: 13),
-            colorButton.heightAnchor.constraint(equalToConstant: 13),
+            colorButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            colorButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            expandButton.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor, constant: -6),
+            expandButton.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor),
             expandButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            expandButton.widthAnchor.constraint(equalToConstant: 13),
-            expandButton.heightAnchor.constraint(equalToConstant: 13),
+            expandButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            expandButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             // Collapsed title label fills the drag zone.
             resizeGrip.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor),
@@ -391,16 +395,16 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             // Footer at the bottom of the body container.
             footerView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 14),
             footerView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -14),
-            footerView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -10),
-            footerView.heightAnchor.constraint(equalToConstant: 18),
+            footerView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -7),
+            footerView.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             dateLabel.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
             dateLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
 
             labelButton.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
             labelButton.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
-            labelButton.widthAnchor.constraint(equalToConstant: 13),
-            labelButton.heightAnchor.constraint(equalToConstant: 13),
+            labelButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            labelButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             labelStack.leadingAnchor.constraint(equalTo: dateLabel.trailingAnchor, constant: 6),
             labelStack.trailingAnchor.constraint(lessThanOrEqualTo: labelButton.leadingAnchor, constant: -6),
@@ -461,8 +465,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         expandButton.target = self
         expandButton.action = #selector(toggleCollapse)
-        trashButton.target = self
-        trashButton.action = #selector(closeNote)
+        archiveButton.target = self
+        archiveButton.action = #selector(closeNote)
         colorButton.target = self
         colorButton.action = #selector(showColorMenu)
         labelButton.target = self
@@ -678,20 +682,20 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let target: CGFloat = shouldShow ? 1.0 : 0
         // A transparent button still takes clicks; on the collapsed bar they
         // would expand, recolor or archive the note instead of moving it.
-        for button in [trashButton, expandButton, colorButton, labelButton] {
+        for button in [archiveButton, expandButton, colorButton, labelButton] {
             button.isHidden = geometry.collapsed
         }
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = Appearance.animationDuration(0.16)
-                trashButton.animator().alphaValue = target
+                archiveButton.animator().alphaValue = target
                 expandButton.animator().alphaValue = target
                 colorButton.animator().alphaValue = target
                 labelButton.animator().alphaValue = target
                 resizeGrip.animator().alphaValue = target
             }
         } else {
-            trashButton.alphaValue = target
+            archiveButton.alphaValue = target
             expandButton.alphaValue = target
             colorButton.alphaValue = target
             resizeGrip.alphaValue = target
@@ -897,7 +901,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         // Chrome paints itself on the note's paper, so nothing here follows
         // the system appearance on its own.
-        for button in [expandButton, trashButton, colorButton, labelButton] {
+        for button in [expandButton, archiveButton, colorButton, labelButton] {
             button.contentTintColor = NoteWindowController.chromeColor
         }
         dateLabel.textColor = Appearance.secondaryInk
