@@ -30,7 +30,8 @@ import XCTest
         "***both*** here", "some ~~struck~~ text", "inline `code` and ``two`` ticks", "see [a link](https://example.com/a)",
         "a [[Wiki Note]] link", "bare https://example.org/path/x link", "party 🎉 time with café", "[ref]: https://example.com",
         "![img](a.png)", "| a | b |\n|---|---|\n| 1 | 2 |", "---", "[[x]](y)", "**[nested](u)** and `[[w]]`",
-        "- [ ] **bold task** [[Note]]", "**粗体**与*斜体*和`代码`", "# 标题 二", "- [ ] 买菜，做饭", "全角：＊＊粗＊＊ ｜ ［［链接］］",
+        "- [ ] **bold task** [[Note]]", "- a\n  - nested **b**\n    - deeper `c`", "1. one\n2. two\n\t1. sub *x*",
+        "* [ ] star task\n\t* [x] sub task", "- item\n  wrapped *line*\n- next", "+ plus\n+ plus *two*", "3) paren\n4) paren", "**粗体**与*斜体*和`代码`", "# 标题 二", "- [ ] 买菜，做饭", "全角：＊＊粗＊＊ ｜ ［［链接］］",
         "[链接](https://例子.cn/路径) 和 ~~删除~~", "- 项目一\n- 项目二 **加粗**", "Setext\n=====", "[ref] and [other][ref]", "tab\there", "line one\nline two\nline three"
     ]
 
@@ -38,13 +39,13 @@ import XCTest
     /// most edits still take the fast path.
     private static let contextBlocks = [
         "```\nfenced **text**\n\nacross a gap\n```", "~~~\ntilde\n~~~", "<!-- comment\n\nstill comment -->",
-        "<pre>\nraw\n\nraw</pre>", "- item\n\n    continued **here**", "    indented code", "  - nested later",
+        "<pre>\nraw\n\nraw</pre>", "---\ntitle: **x**\ntags:\n  - a\n# not a heading\n---", "- item\n\n    continued **here**", "    indented code", "  - nested later",
         "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>"
     ]
 
     private static let pieces = [
         "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ",
-        "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
+        "\n\t", "\n  ", "\n    ", "\r\n", "- a\n  - b", "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
     ]
 
     private static let rareEditPieces = ["```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}"]
@@ -172,7 +173,7 @@ import XCTest
         }
         XCTAssertGreaterThan(restyler.incrementalCount, edits * 6 / 10,
                              "most edits should take the fast path, or this test proves nothing")
-        XCTAssertGreaterThan(restyler.fullCount, 200, "the notes with fences or indented blocks must fall back")
+        XCTAssertGreaterThan(restyler.fullCount, 200, "the notes with fences, front matter or html must fall back")
     }
 
     // MARK: - What must fall back
@@ -209,9 +210,31 @@ import XCTest
         assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 0), with: "```\n", expectFull: true)
     }
 
-    func testTypingBeforeAListContinuationRestylesTheContinuation() {
+    func testTurningAListItemIntoAParagraphRestylesTheLinesThatWereInIt() {
         let text = "- item\n\n  continued **here**\n\n  and *here*\n\nlast paragraph"
         assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 2), with: "", expectFull: true)
+    }
+
+    func testAddingAMarkerInFrontOfParagraphsMakesThemItemsOfOneList() {
+        let text = "item\n\n  continued **here**\n\n  and *here*\n\nlast paragraph"
+        assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 0), with: "- ", expectFull: true)
+    }
+
+    func testRemovingTheClosingLineOfTheFrontMatterRestylesWhatItCovered() {
+        let tail = (0..<12).map { "para \($0) **bold** and *it*" }.joined(separator: "\n\n")
+        let text = "---\ntitle: **x**\n# note\n---\n\n" + tail
+        assertEquivalentAfter(start: text, replacing: range(of: "\n---\n\n", in: text), with: "\n", expectFull: false)
+    }
+
+    func testClosingTheFrontMatterLaterReachesTheLinesBetween() {
+        let tail = (0..<12).map { "- **bold** item \($0)" }.joined(separator: "\n\n")
+        let text = "---\ntitle: x\n" + tail + "\n\n---\n\nend"
+        assertEquivalentAfter(start: text, replacing: range(of: "title: x\n", in: text), with: "title: x\n---\n", expectFull: true)
+    }
+
+    func testRemovingAFenceMarkerMovesTheOnesAfterIt() {
+        let text = "a\n\n```\none **x**\n```\n\nmid **y**\n\n```\ntwo **z**\n```\n\nend **w**"
+        assertEquivalentAfter(start: text, replacing: range(of: "```\none", in: text), with: "``\none", expectFull: true)
     }
 
     func testAnHtmlCommentSpanningAGapFallsBack() {

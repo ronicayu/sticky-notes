@@ -206,11 +206,10 @@ final class SlashReplacement: NSObject {
             before = NSRange(location: start, length: max(0, moved(NSMaxRange(previous)) - start))
         }
         var ranges: [NSRange] = []
+        let blocks = MarkdownBlocks(text)
         for around in [selection, before] {
-            let clamped = NSIntersectionRange(around, NSRange(location: 0, length: text.length))
-            let place = clamped.length == 0 ? NSRange(location: min(around.location, text.length), length: 0) : clamped
-            guard let paragraphs = MarkdownRestyler.slice(of: text, around: place) else { return nil }
-            ranges.append(paragraphs)
+            let start = min(around.location, text.length)
+            ranges.append(blocks.chunkRange(around: NSRange(location: start, length: min(around.length, text.length - start))))
         }
         if let restyled = restyled {
             if restyled.length >= text.length { return nil }
@@ -329,6 +328,24 @@ final class SlashReplacement: NSObject {
         let start = min(moved(first.range.location), second.range.location)
         let end = max(moved(NSMaxRange(first.range)), NSMaxRange(second.range))
         return (NSRange(location: start, length: end - start), first.changeInLength + second.changeInLength)
+    }
+
+    /// A caret never rests inside a list line's hidden indent or its marker, checkbox and
+    /// the spaces after it: one arrow press crosses each of them, as it crosses one
+    /// character. Moving forward lands after the run, moving back before it.
+    func textView(
+        _ textView: NSTextView, willChangeSelectionFromCharacterRange oldSelectedCharRange: NSRange,
+        toCharacterRange newSelectedCharRange: NSRange
+    ) -> NSRange {
+        let target = newSelectedCharRange
+        guard textView === self.textView, target.length == 0, !MarkdownStyler.showsSource,
+              target.location > 0, target.location < textStorage.length, !textView.hasMarkedText() else { return target }
+        var run = NSRange()
+        guard textStorage.attribute(
+            .mdAtomic, at: target.location, longestEffectiveRange: &run,
+            in: NSRange(location: 0, length: textStorage.length)) != nil, run.location < target.location
+        else { return target }
+        return NSRange(location: target.location > oldSelectedCharRange.location ? NSMaxRange(run) : run.location, length: 0)
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {

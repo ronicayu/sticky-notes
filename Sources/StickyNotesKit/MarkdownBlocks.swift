@@ -162,6 +162,66 @@ struct MarkdownBlocks {
 
     // MARK: - Chunks
 
+    /// Where each chunk starts.
+    var chunkStarts: [Int] { lines.filter(\.startsChunk).map { $0.range.location } }
+
+    /// What each line is as far as the lines around it can tell: 1 inside a fence, 2 in the
+    /// front matter, 0 elsewhere. A change in these far from an edit means the edit moved a
+    /// fence or the front matter, which reaches over everything between.
+    var scanStates: [UInt8] {
+        lines.map { line in
+            switch line.kind {
+            case .fence, .code: return 1
+            case .frontmatter: return 2
+            default: return 0
+            }
+        }
+    }
+
+    /// The start of the chunk that holds `location`.
+    func chunkStart(atOrBefore location: Int) -> Int {
+        var index = lineIndex(at: min(max(0, location), length))
+        while index > 0 && !lines[index].startsChunk { index -= 1 }
+        return lines[index].range.location
+    }
+
+    /// `location` if a chunk starts there, otherwise the start of the next chunk, or the
+    /// end of the text.
+    func chunkStart(atOrAfter location: Int) -> Int {
+        guard location < length else { return length }
+        var index = lineIndex(at: location)
+        if lines[index].range.location == location && lines[index].startsChunk { return location }
+        index += 1
+        while index < lines.count && !lines[index].startsChunk { index += 1 }
+        return index < lines.count ? lines[index].range.location : length
+    }
+
+    /// The text ranges of all the chunks, in order.
+    func chunkRanges() -> [NSRange] {
+        var result: [NSRange] = []
+        var start = 0
+        for (index, line) in lines.enumerated() where index > 0 && line.startsChunk {
+            result.append(NSRange(location: lines[start].range.location, length: line.range.location - lines[start].range.location))
+            start = index
+        }
+        let begin = lines[start].range.location
+        result.append(NSRange(location: begin, length: length - begin))
+        return result
+    }
+
+    /// The text with the front matter blanked out, line breaks kept, so a parser that reads
+    /// it sees none and every position in it is still a position in `text`.
+    func maskingFrontmatter(in text: String) -> String {
+        guard let last = lines.lastIndex(where: { $0.kind == .frontmatter }) else { return text }
+        let masked = NSMutableString(string: text)
+        for index in 0...last {
+            let range = lines[index].range
+            guard range.length > 0 else { continue }
+            masked.replaceCharacters(in: range, with: String(repeating: " ", count: range.length))
+        }
+        return masked as String
+    }
+
     /// The lines from the chunk before the one holding `range` to the chunk after it,
     /// as the text range they cover. Whatever an edit can change the reading of is
     /// inside it.
@@ -541,6 +601,8 @@ private struct Scanner {
         let contentStart = skipWhitespace(markerEnd, span.end)
         let empty = contentStart == span.end
         if stack.isEmpty && previousIsParagraph {
+            // Indented code cannot interrupt a paragraph, so an indented marker is only text.
+            if indentColumns >= 4 { return nil }
             // A list can interrupt a paragraph only when it is not empty and, if ordered, starts at 1.
             if empty { return nil }
             if kind == .ordered && number != 1 { return nil }
@@ -628,7 +690,8 @@ private struct Scanner {
         var owner: Item?
         if !stack.isEmpty {
             // Text right under an item carries on its paragraph, however far it is indented.
-            let carriesOn = !afterBlank && line.kind == .paragraph
+            let previousHasText = previous.map { !($0.isListItem && $0.contentRange.length == 0) } ?? false
+            let carriesOn = !afterBlank && line.kind == .paragraph && previousHasText
                 && (previous?.isListItem == true || previous?.kind == .paragraph)
             if carriesOn {
                 owner = stack.last
