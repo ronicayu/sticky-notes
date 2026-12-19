@@ -55,6 +55,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 
     private weak var coordinator: SettingsCoordinator?
     private let settings: Settings
+    private var placement: AppWindowPlacement?
 
     private let container = NSView()
     private var paneViews: [Pane: NSView] = [:]
@@ -77,6 +78,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 
         super.init(window: window)
         window.delegate = self
+        placement = AppWindowPlacement(window: window)
 
         setupToolbar()
         setupContainer()
@@ -179,6 +181,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
     // MARK: - Public
 
     func show() {
+        placement?.refresh()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

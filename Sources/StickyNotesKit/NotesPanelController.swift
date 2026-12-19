@@ -69,6 +69,7 @@ final class NotesPanelController: NSWindowController, NSTableViewDataSource, NST
         window.minSize = NSSize(width: 420, height: 320)
 
         super.init(window: window)
+        placement = AppWindowPlacement(window: window)
         setupUI()
         reload()
 
@@ -84,6 +85,8 @@ final class NotesPanelController: NSWindowController, NSTableViewDataSource, NST
             self, selector: #selector(becameVisible),
             name: NSWindow.didChangeOcclusionStateNotification, object: window)
     }
+
+    private var placement: AppWindowPlacement?
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -112,6 +115,7 @@ final class NotesPanelController: NSWindowController, NSTableViewDataSource, NST
     /// note, are only read now.
     override func showWindow(_ sender: Any?) {
         reload()
+        placement?.refresh()
         super.showWindow(sender)
     }
 
