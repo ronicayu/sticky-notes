@@ -50,7 +50,8 @@ final class NotesPanelController: NSWindowController, NSTableViewDataSource, NST
 
     init(
         store: NoteStore, dailyNote: @escaping () -> Note? = { nil },
-        onActivate: @escaping (UUID) -> Void, onArchive: ((Note) -> Void)? = nil
+        onActivate: @escaping (UUID) -> Void, onArchive: ((Note) -> Void)? = nil,
+        isAppActive: @escaping () -> Bool = { NSApp.isActive }
     ) {
         self.store = store
         self.dailyNote = dailyNote
@@ -69,7 +70,7 @@ final class NotesPanelController: NSWindowController, NSTableViewDataSource, NST
         window.minSize = NSSize(width: 420, height: 320)
 
         super.init(window: window)
-        placement = AppWindowPlacement(window: window)
+        placement = AppWindowPlacement(window: window, isAppActive: isAppActive)
         setupUI()
         reload()
 

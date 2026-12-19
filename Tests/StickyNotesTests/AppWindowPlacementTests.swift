@@ -24,22 +24,28 @@ import XCTest
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         isolated = IsolatedSettings()
         appIsActive = false
-        AppWindowPlacement.isAppActive = { [unowned self] in appIsActive }
     }
 
     override func tearDown() async throws {
-        AppWindowPlacement.isAppActive = { NSApp.isActive }
         isolated.tearDown()
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func appWindows() -> [(name: String, controller: NSWindowController)] {
-        let panel = NotesPanelController(store: NoteStore(rootURL: root), onActivate: { _ in })
-        let settings = SettingsWindowController(coordinator: NoCoordinator(), settings: isolated.settings)
-        return [("Notes panel", panel), ("Settings", settings)]
+    private func makePanel() -> NotesPanelController {
+        NotesPanelController(
+            store: NoteStore(rootURL: root), onActivate: { _ in }, isAppActive: { [unowned self] in appIsActive })
     }
 
-    private func becomeActive(_ active: Bool) {
+    private func makeSettings() -> SettingsWindowController {
+        SettingsWindowController(
+            coordinator: NoCoordinator(), settings: isolated.settings, isAppActive: { [unowned self] in appIsActive })
+    }
+
+    private func appWindows() -> [(name: String, controller: NSWindowController)] {
+        [("Notes panel", makePanel()), ("Settings", makeSettings())]
+    }
+
+    private func activityChanges(to active: Bool) {
         appIsActive = active
         NotificationCenter.default.post(
             name: active ? NSApplication.didBecomeActiveNotification : NSApplication.didResignActiveNotification,
@@ -47,21 +53,20 @@ import XCTest
     }
 
     func testAppWindowsSitAboveFloatingNotesWhileTheAppIsActive() throws {
-        let noteLevel = NSWindow.Level.floating
         for (name, controller) in appWindows() {
             let window = try XCTUnwrap(controller.window)
-            becomeActive(true)
-            XCTAssertGreaterThan(window.level.rawValue, noteLevel.rawValue, name)
+            activityChanges(to: true)
+            XCTAssertGreaterThan(window.level.rawValue, NSWindow.Level.floating.rawValue, name)
         }
     }
 
     func testAppWindowsDropBelowOtherAppsWhenTheAppIsInTheBackground() throws {
         for (name, controller) in appWindows() {
             let window = try XCTUnwrap(controller.window)
-            becomeActive(true)
-            becomeActive(false)
+            activityChanges(to: true)
+            activityChanges(to: false)
             XCTAssertEqual(window.level, .normal, "\(name) kept floating over other apps")
-            becomeActive(true)
+            activityChanges(to: true)
             XCTAssertGreaterThan(window.level.rawValue, NSWindow.Level.floating.rawValue, name)
         }
     }
@@ -75,15 +80,35 @@ import XCTest
         }
     }
 
-    func testShowingAWindowRaisesItEvenWhenActivationArrivesLater() throws {
-        appIsActive = true
-        let panel = NotesPanelController(store: NoteStore(rootURL: root), onActivate: { _ in })
+    func testAWindowShownBeforeTheAppIsActiveIsRaisedWhenActivationArrives() throws {
+        let panel = makePanel()
         let window = try XCTUnwrap(panel.window)
+        defer { window.close() }
+
+        panel.showWindow(nil)
+        XCTAssertEqual(window.level, .normal, "raised before the app was active")
+
+        activityChanges(to: true)
+
+        XCTAssertGreaterThan(window.level.rawValue, NSWindow.Level.floating.rawValue)
+    }
+
+    func testShowingAWindowWhileTheAppIsActiveRaisesItEvenIfTheLevelWasReset() throws {
+        let panel = makePanel()
+        let window = try XCTUnwrap(panel.window)
+        defer { window.close() }
+        appIsActive = true
         window.level = .normal
 
         panel.showWindow(nil)
-        defer { window.close() }
 
         XCTAssertGreaterThan(window.level.rawValue, NSWindow.Level.floating.rawValue)
+    }
+
+    func testTheQuickSwitcherOpensAboveTheRaisedAppWindows() throws {
+        let switcher = QuickSwitcherController(store: NoteStore(rootURL: root), onChoose: { _ in })
+        let level = try XCTUnwrap(switcher.window).level
+
+        XCTAssertGreaterThan(level.rawValue, AppWindowPlacement.raisedLevel.rawValue)
     }
 }

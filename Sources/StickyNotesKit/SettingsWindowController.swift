@@ -61,7 +61,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
     private var paneViews: [Pane: NSView] = [:]
     private var current: Pane = .general
 
-    init(coordinator: SettingsCoordinator, settings: Settings) {
+    init(coordinator: SettingsCoordinator, settings: Settings, isAppActive: @escaping () -> Bool = { NSApp.isActive }) {
         self.coordinator = coordinator
         self.settings = settings
 
@@ -78,7 +78,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 
         super.init(window: window)
         window.delegate = self
-        placement = AppWindowPlacement(window: window)
+        placement = AppWindowPlacement(window: window, isAppActive: isAppActive)
 
         setupToolbar()
         setupContainer()

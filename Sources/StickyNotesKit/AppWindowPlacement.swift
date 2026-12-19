@@ -15,13 +15,18 @@ import AppKit
 final class AppWindowPlacement: NSObject {
     static let raisedLevel = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
 
-    /// Whether the app is active. Replaced in tests, where the host never is.
-    static var isAppActive: () -> Bool = { NSApp.isActive }
+    /// One step above the raised level, for the quick switcher: it opens over the
+    /// Notes panel and Settings.
+    static let switcherLevel = NSWindow.Level(rawValue: raisedLevel.rawValue + 1)
 
     private weak var window: NSWindow?
+    private let isAppActive: () -> Bool
 
-    init(window: NSWindow) {
+    /// `isAppActive` is a parameter so a test host, which is never active, can
+    /// stand in for one.
+    init(window: NSWindow, isAppActive: @escaping () -> Bool = { NSApp.isActive }) {
         self.window = window
+        self.isAppActive = isAppActive
         super.init()
         window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
         let center = NotificationCenter.default
@@ -29,6 +34,12 @@ final class AppWindowPlacement: NSObject {
                            name: NSApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(activityChanged),
                            name: NSApplication.didResignActiveNotification, object: nil)
+        // The system may refuse to activate the app. A window that is key is the one
+        // the person is working in, so it must not sit under the notes then.
+        center.addObserver(self, selector: #selector(activityChanged),
+                           name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(activityChanged),
+                           name: NSWindow.didResignKeyNotification, object: window)
         refresh()
     }
 
@@ -43,6 +54,7 @@ final class AppWindowPlacement: NSObject {
     /// Sets the level for the app's current activity. Call before ordering the
     /// window in, because activation can finish after the window is already up.
     func refresh() {
-        window?.level = AppWindowPlacement.isAppActive() ? AppWindowPlacement.raisedLevel : .normal
+        guard let window = window else { return }
+        window.level = isAppActive() || window.isKeyWindow ? AppWindowPlacement.raisedLevel : .normal
     }
 }
