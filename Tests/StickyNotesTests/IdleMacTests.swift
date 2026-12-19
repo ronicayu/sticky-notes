@@ -198,6 +198,61 @@ final class IdleMacTests: XCTestCase {
         XCTAssertEqual(versions.resolved, 0)
     }
 
+    func testASaveOfTheOtherMacThatHoldsThisMacsTextAgainGivesNoAuthorityOverTheFile() throws {
+        let macA = makeMac()
+        let macB = makeMac()
+        var note = newNote("one\ntwo")
+        macB.save(note)
+        XCTAssertEqual(macA.loadActive().count, 1)
+        note.content = "one\nthree"
+        macA.save(note)
+        XCTAssertEqual(macB.loadActive().map(\.content), ["one\nthree"])
+        note.color = .blue
+        clock.advance(by: 5)
+        macB.save(note)
+        let file = try fileURL(of: note, in: macA)
+        let versions = Versions([try version(of: note, content: "one\ntwo")], computer: "The Laptop")
+        versions.install(on: macA)
+        let before = try snapshotOfFile(file)
+
+        XCTAssertEqual(macA.resolveConflicts(), 0)
+        macA.resolveConflictsInBackground(files: [file])
+
+        XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes, "the idle Mac wrote the file")
+        XCTAssertEqual(versions.resolved, 0)
+        XCTAssertEqual(versions.removals, 0)
+    }
+
+    func testACommandThatCouldNotWriteTheMergeKeepsTheMarkAndItsRetryIsTheCommandAgain() throws {
+        let macA = makeMac()
+        let macB = NoteStore(
+            rootURL: root.appendingPathComponent("vault"), clock: clock, scheduler: scheduler, lineage: WriteLineage(),
+            trashLedger: TrashLedger())
+        macB.offMain = .inline
+        stores.append(macB)
+        let note = newNote("first line")
+        macA.save(note)
+        let file = try fileURL(of: note, in: macA)
+        XCTAssertEqual(macB.loadActive().count, 1)
+        let versions = Versions([try version(of: note, content: "first line\nfrom the laptop")], computer: "The Laptop")
+        versions.install(on: macB)
+        macB.resolveConflictsInBackground()
+        XCTAssertTrue(macB.hasOtherVersions(id: note.id))
+        let folder = file.deletingLastPathComponent()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+
+        XCTAssertFalse(macB.mergeOtherVersions(id: note.id))
+        XCTAssertTrue(macB.hasOtherVersions(id: note.id), "the mark went although nothing was written")
+        XCTAssertEqual(versions.resolved, 0)
+
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        scheduler.advance(by: 4 * NoteDocument.retryDelay)
+
+        XCTAssertEqual(versions.resolved, 1, "the retry was not the person's command")
+        XCTAssertFalse(macB.hasOtherVersions(id: note.id))
+    }
+
     func testASaveOfThisMacThatHoldsItsLastTextKeepsTheAuthority() throws {
         let macA = makeMac()
         let macB = makeMac()
@@ -211,30 +266,6 @@ final class IdleMacTests: XCTestCase {
         macA.resolveConflicts()
 
         XCTAssertEqual(versions.resolved, 1)
-    }
-
-    func testTheTrashLedgerTakesOnlyTheFilesThatHoldTextThisMacSaved() throws {
-        let lineage = WriteLineage()
-        let macA = NoteStore(
-            rootURL: root.appendingPathComponent("vault"), clock: clock, lineage: lineage, trashLedger: TrashLedger())
-        macA.offMain = .inline
-        stores.append(macA)
-        let mine = newNote("saved on this Mac")
-        macA.save(mine)
-        let trash = macA.trashURL
-        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
-        let ownFile = trash.appendingPathComponent("mine.md")
-        try fm.copyItem(at: try fileURL(of: mine, in: macA), to: ownFile)
-        let theirFile = trash.appendingPathComponent("theirs.md")
-        try "---\nid: \(UUID().uuidString)\n---\nwritten on the other Mac\n".write(to: theirFile, atomically: true, encoding: .utf8)
-
-        let ledger = TrashLedger()
-        ledger.useFile(
-            root.appendingPathComponent("seeded.json"), seedingFrom: trash,
-            isOwn: { NoteStore.holdsTextSaved(in: lineage, byFileAt: $0) })
-
-        XCTAssertTrue(ledger.contains(ownFile))
-        XCTAssertFalse(ledger.contains(theirFile))
     }
 
     /// The window of an idle Mac has the caret in the note while the other Mac types. Losing
@@ -341,21 +372,6 @@ final class IdleMacTests: XCTestCase {
         let again = TrashLedger()
         again.useFile(file)
         XCTAssertFalse(again.contains(trashed))
-    }
-
-    func testTheTrashLedgerTakesTheExistingTrashOnlyWhenAskedTo() throws {
-        let trash = root.appendingPathComponent("vault/.trash", isDirectory: true)
-        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
-        let existing = trash.appendingPathComponent("old.md")
-        try "old".write(to: existing, atomically: true, encoding: .utf8)
-
-        let fresh = TrashLedger()
-        fresh.useFile(root.appendingPathComponent("fresh-ledger.json"))
-        XCTAssertFalse(fresh.contains(existing), "a fresh install does not claim the trash it finds")
-
-        let upgraded = TrashLedger()
-        upgraded.useFile(root.appendingPathComponent("upgraded-ledger.json"), seedingFrom: trash)
-        XCTAssertTrue(upgraded.contains(existing), "an earlier version's trash is this Mac's")
     }
 
     // MARK: - Welcome note

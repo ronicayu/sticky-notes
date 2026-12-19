@@ -112,7 +112,7 @@ final class DailyFile: NoteRepository {
         try data.write(to: url, options: .atomic)
         OwnWriteLog.shared.record(url)
         let body = String(decoding: data, as: UTF8.self)
-        lineage.record(body: body, at: date, merged: asMerge, for: NoteStore.lineageKey(url))
+        lineage.record(body: body, at: date, merged: asMerge, bytes: Fingerprint(of: data), for: NoteStore.lineageKey(url))
         return Fingerprint(of: data)
     }
 
@@ -214,7 +214,7 @@ final class DailyFile: NoteRepository {
         let history = lineage.history(for: NoteStore.lineageKey(url))
         let thisComputer = computerName
         let hasAuthority = userInitiated
-            || history.isNewest(full: NoteStore.contentHash(current))
+            || history.isNewest(bytes: Fingerprint(of: data))
             || conflictNotes.contains {
                 // A save of the other Mac that holds the text of this Mac's last write is no proof
                 // that this Mac wrote it.
@@ -572,18 +572,22 @@ final class DailyDocument {
     private func resolveConflictVersions(_ conflicts: [NoteStore.ConflictVersionHandle], userInitiated: Bool = false) {
         conflictRetry?.cancel()
         conflictRetry = nil
+        let command = userInitiated || retryAsCommand
+        retryAsCommand = false
         guard !conflicts.isEmpty else {
             conflictRetryAttempts = 0
             setHasOtherVersions(false)
             return
         }
         guard flush() else {
+            retryAsCommand = command
             armConflictRetry()
             return
         }
-        let outcome = file.resolveConflictsReporting(conflicts, userInitiated: userInitiated)
-        setHasOtherVersions(outcome == .leftAlone)
+        let outcome = file.resolveConflictsReporting(conflicts, userInitiated: command)
+        setHasOtherVersions(outcome == .leftAlone || (command && outcome == .couldNotWrite))
         if outcome == .couldNotWrite {
+            retryAsCommand = command
             armConflictRetry()
         } else {
             conflictRetryAttempts = 0
@@ -594,6 +598,8 @@ final class DailyDocument {
 
     /// Conflict versions of today's file are there and this Mac may not merge them.
     private(set) var hasOtherVersions = false
+    /// A merge the person asked for has to be tried again as one.
+    private var retryAsCommand = false
     /// Called when `hasOtherVersions` changes.
     var otherVersionsDidChange: () -> Void = {}
 
@@ -610,7 +616,6 @@ final class DailyDocument {
         offMain.ask({ UncheckedSendable(provider.value(url)) }) { [weak self] found in
             guard let self, self.url == url else { return }
             self.resolveConflictVersions(found.value, userInitiated: true)
-            self.setHasOtherVersions(false)
         }
     }
 

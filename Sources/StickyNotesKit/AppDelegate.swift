@@ -11,14 +11,8 @@ import AppKit
     public convenience override init() {
         let settings = Settings(defaults: .standard)
         let root = settings.preferredStorageRoot
-        // An earlier version left this file; the trash it filled is this Mac's to purge.
-        // On a fresh install the trash holds what another Mac put there.
-        let earlierVersionRan = FileManager.default.fileExists(atPath: settings.writeLineageURL.path)
         WriteLineage.shared.useFile(settings.writeLineageURL)
-        TrashLedger.shared.useFile(
-            settings.trashLedgerURL,
-            seedingFrom: earlierVersionRan ? root.appendingPathComponent(".trash", isDirectory: true) : nil,
-            isOwn: { NoteStore.holdsTextSaved(in: .shared, byFileAt: $0) })
+        TrashLedger.shared.useFile(settings.trashLedgerURL)
         self.init(
             store: NoteStore(rootURL: root),
             settings: settings,

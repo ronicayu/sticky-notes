@@ -161,6 +161,9 @@ final class WriteLineage: @unchecked Sendable {
         /// another root, a conversion), not saved from a window. Its text may hold
         /// what no window ever showed, so it vouches for nothing.
         var merged: Bool = false
+        /// Digest of the bytes this Mac wrote, so that "this Mac wrote the file as it is now"
+        /// is told from another Mac saving the same text again with another colour or size.
+        var bytes: String?
     }
 
     /// What one file's list says, as a value a merge can use without the lock.
@@ -180,6 +183,8 @@ final class WriteLineage: @unchecked Sendable {
         /// The body equals any write, a merge the store wrote included.
         func containsAny(body hash: String) -> Bool { entries.contains { $0.body == hash } }
         func isNewest(full hash: String) -> Bool { entries.last?.full == hash }
+        /// The file holds exactly the bytes of the newest write.
+        func isNewest(bytes: Fingerprint) -> Bool { entries.last?.bytes == bytes.digest }
 
         /// Whether a conflict version whose content hashes to `hash` is an earlier
         /// save of this Mac's own, as iCloud keeps them. Matching an earlier write
@@ -280,13 +285,14 @@ final class WriteLineage: @unchecked Sendable {
 
     func record(
         body: String, title: String = "", labels: [String] = [], at date: Date = Date(),
-        merged: Bool = false, for key: String
+        merged: Bool = false, bytes: Fingerprint? = nil, for key: String
     ) {
         let entry = Entry(
             full: NoteStore.contentHash(body: body, title: title, labels: labels),
             body: NoteStore.contentHash(body: body),
             at: date.timeIntervalSince1970,
-            merged: merged
+            merged: merged,
+            bytes: bytes?.digest
         )
         let small = body.utf8.count <= Self.newestBodyLimit
         let lines = small ? ConflictResolver.lineDigests(of: body) : nil
@@ -370,13 +376,6 @@ final class WriteLineage: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let stored = files[key] else { return History() }
         return History(entries: stored.writes, newestLines: stored.newestLines, newestBody: texts[key])
-    }
-
-    /// True when this Mac saved a note with this body, at any path: the lineage of a file that
-    /// has since been moved is gone, but the body it wrote is still in the lists of the others.
-    func containsSavedBody(_ hash: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return files.values.contains { $0.writes.contains { $0.body == hash && !$0.merged } }
     }
 
     /// True when `hash` (of body, title and labels) is anywhere in the list for `key`.
@@ -475,32 +474,18 @@ final class TrashLedger: @unchecked Sendable {
     private var paths = Set<String>()
     private var fileURL: URL?
 
-    /// Keep the list in `url` from now on. A file that does not exist yet is a Mac
-    /// that never kept one: what its trash holds now is taken as put there by this
-    /// Mac, or notes trashed before this version could never be purged.
-    /// Only the files `isOwn` accepts are taken: the shared trash holds the other Mac's files too.
-    func useFile(_ url: URL?, seedingFrom trash: URL? = nil, isOwn: (URL) -> Bool = { _ in true }) {
+    /// Keep the list in `url` from now on. Notes trashed before the list existed are not in
+    /// it, so this app never purges them.
+    func useFile(_ url: URL?) {
         var loaded = Set<String>()
-        var isNew = false
-        if let url {
-            if let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([String].self, from: data) {
-                loaded = Set(list)
-            } else {
-                isNew = true
-            }
-        }
-        if isNew, let trash,
-           let names = try? FileManager.default.contentsOfDirectory(atPath: trash.path) {
-            for name in names where name.hasSuffix(".\(NoteStore.fileExtension)") {
-                let file = trash.appendingPathComponent(name)
-                if isOwn(file) { loaded.insert(NoteStore.lineageKey(file)) }
-            }
+        if let url, let data = try? Data(contentsOf: url),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            loaded = Set(list)
         }
         lock.lock()
         fileURL = url
         paths = loaded
         lock.unlock()
-        if isNew { save() }
     }
 
     func record(_ url: URL) {
@@ -614,7 +599,6 @@ final class NoteStore {
     func mergeOtherVersions(id: UUID) -> Bool {
         guard let url = existingURL(for: id, in: activeURL) else { return false }
         let merged = resolveConflict(at: url, userInitiated: true) != nil
-        setVersionsLeftAlone(nil, forFile: url)
         if merged { notifyChange(.external([id])) }
         return merged
     }
@@ -2026,13 +2010,17 @@ final class NoteStore {
         return resolveConflicts(at: files)
     }
 
-    private func resolveConflicts(at files: [URL], prefetched: [URL: [PrefetchedVersion]] = [:]) -> Int {
+    private func resolveConflicts(
+        at files: [URL], prefetched: [URL: [PrefetchedVersion]] = [:], userInitiated: Bool = false
+    ) -> Int {
         var resolved = 0
         var changedIds = Set<UUID>()
         for url in files {
             var needsRetry = false
-            defer { settleConflictRetry(for: url, needed: needsRetry) }
-            if let id = resolveConflict(at: url, prefetched: prefetched[url], needsRetry: &needsRetry) {
+            defer { settleConflictRetry(for: url, needed: needsRetry, userInitiated: userInitiated) }
+            if let id = resolveConflict(
+                at: url, prefetched: prefetched[url], needsRetry: &needsRetry, userInitiated: userInitiated
+            ) {
                 resolved += 1
                 changedIds.insert(id)
             }
@@ -2059,7 +2047,9 @@ final class NoteStore {
     /// lives and where `beforeResolvingConflicts` lets an open window write first,
     /// and observers hear `.external(ids)` for the notes that changed. `completion`
     /// gets the number of files merged.
-    func resolveConflictsInBackground(files named: [URL]? = nil, completion: ((Int) -> Void)? = nil) {
+    func resolveConflictsInBackground(
+        files named: [URL]? = nil, userInitiated: Bool = false, completion: ((Int) -> Void)? = nil
+    ) {
         dispatchPrecondition(condition: .onQueue(.main))
         let generation = storageGeneration
         // A sweep of everything; the watcher's own, a moment later, would only repeat it.
@@ -2092,12 +2082,15 @@ final class NoteStore {
         let provider = UncheckedSendable(conflictVersionsProvider)
         let isDataless = UncheckedSendable(dataless.isDataless)
         let readData = UncheckedSendable(dataless.readData)
-        let merge = UncheckedSendable { [weak self] (found: [(url: URL, versions: [PrefetchedVersion])]) in
+        let merge = UncheckedSendable { [weak self] (result: SweepResult) in
+            let found = result.found
             guard let self else { completion?(0); return }
             for key in keys { self.conflictChecksPending.removeValue(forKey: key) }
             let again = keys.compactMap { self.conflictRechecks.removeValue(forKey: $0) }
             defer {
-                if !again.isEmpty, self.storageGeneration == generation { self.resolveConflictsInBackground(files: again) }
+                if !again.isEmpty, self.storageGeneration == generation {
+                    self.resolveConflictsInBackground(files: again, userInitiated: userInitiated)
+                }
             }
             guard self.storageGeneration == generation else { completion?(0); return }
             var prefetched: [URL: [PrefetchedVersion]] = [:]
@@ -2105,7 +2098,9 @@ final class NoteStore {
                 prefetched[entry.url] = entry.versions
                 for version in entry.versions where version.read.isNotDownloaded { self.dataless.request(version.handle.url) }
             }
-            let merged = self.resolveConflicts(at: found.map(\.url), prefetched: prefetched)
+            // Files that no longer have versions: a mark left for them is stale.
+            for url in result.withoutVersions { self.setVersionsLeftAlone(nil, forFile: url) }
+            let merged = self.resolveConflicts(at: found.map(\.url), prefetched: prefetched, userInitiated: userInitiated)
             completion?(merged)
         }
         offMain.ask({
@@ -2119,16 +2114,25 @@ final class NoteStore {
                 }
             }
             var found: [(url: URL, versions: [PrefetchedVersion])] = []
+            var withoutVersions: [URL] = []
             for url in candidates {
                 let versions = provider.value(url)
-                guard !versions.isEmpty else { continue }
+                guard !versions.isEmpty else {
+                    withoutVersions.append(url)
+                    continue
+                }
                 found.append((url, versions.map {
                     PrefetchedVersion(
                         handle: $0, read: DatalessGuard.classify($0.url, isDataless: isDataless.value, readData: readData.value))
                 }))
             }
-            return UncheckedSendable(found)
+            return UncheckedSendable(SweepResult(found: found, withoutVersions: withoutVersions))
         }, then: { merge.value($0.value) })
+    }
+
+    private struct SweepResult {
+        let found: [(url: URL, versions: [PrefetchedVersion])]
+        let withoutVersions: [URL]
     }
 
     /// Files whose conflict versions are being asked for now, and those that were
@@ -2196,10 +2200,10 @@ final class NoteStore {
     /// copy. Returning false leaves the versions for a later sweep.
     var beforeResolvingConflicts: (UUID) -> Bool = { _ in true }
 
-    private func recordWrite(_ note: Note, to url: URL, merged: Bool = false) {
+    private func recordWrite(_ note: Note, to url: URL, bytes: Fingerprint, merged: Bool = false) {
         lineage.record(
             body: note.content, title: note.title, labels: note.labels, at: clock.now(),
-            merged: merged, for: NoteStore.lineageKey(url)
+            merged: merged, bytes: bytes, for: NoteStore.lineageKey(url)
         )
     }
 
@@ -2217,13 +2221,6 @@ final class NoteStore {
     }
 
     /// The same file reaches us as `/var/...` and `/private/var/...`.
-    /// Whether the trashed note file holds text this Mac saved, by the lineage of this Mac.
-    static func holdsTextSaved(in lineage: WriteLineage, byFileAt url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return false }
-        let body = MarkdownFile.parse(text, ownedKeys: ownedFrontmatterKeys).body
-        return lineage.containsSavedBody(contentHash(body: body))
-    }
-
     static func lineageKey(_ url: URL) -> String {
         url.resolvingSymlinksInPath().path
     }
@@ -2249,7 +2246,7 @@ final class NoteStore {
     /// written, is tried again on its own.
     private func resolveConflict(at url: URL, userInitiated: Bool = false) -> UUID? {
         var needsRetry = false
-        defer { settleConflictRetry(for: url, needed: needsRetry) }
+        defer { settleConflictRetry(for: url, needed: needsRetry, userInitiated: userInitiated) }
         return resolveConflict(at: url, prefetched: nil, needsRetry: &needsRetry, userInitiated: userInitiated)
     }
 
@@ -2307,6 +2304,7 @@ final class NoteStore {
             // Mark the rest resolved — leaving them unresolved means being
             // asked about them forever.
             if mergeLanded {
+                setVersionsLeftAlone(nil, forFile: url)
                 // Both go to iCloud's daemons, which may be slow to answer.
                 let resolved = conflicts.enumerated().filter { !unreadable.contains($0.offset) }.map(\.element)
                 let removeOthers = unreadable.isEmpty ? otherVersionsRemover : nil
@@ -2318,7 +2316,7 @@ final class NoteStore {
         let history = lineage.history(for: NoteStore.lineageKey(url))
         let thisComputer = computerName
         let hasAuthority = userInitiated
-            || history.isNewest(full: NoteStore.contentHash(current))
+            || history.isNewest(bytes: snapshot.fingerprint)
             || conflictNotes.contains {
                 // A save of the other Mac that holds the text of this Mac's last write is no proof
                 // that this Mac wrote it.
@@ -2401,12 +2399,15 @@ final class NoteStore {
     }
 
     private var conflictRetries: [String: ScheduledWork] = [:]
+    /// Files whose merge was the person's command and has to be tried again as one.
+    private var retriesAsCommand = Set<String>()
     private var conflictRetryAttempts: [String: Int] = [:]
 
     /// After a sweep of one file: arm a retry with a growing delay when it needs
     /// one, as a save does, or forget the delay when it does not.
-    private func settleConflictRetry(for url: URL, needed: Bool) {
+    private func settleConflictRetry(for url: URL, needed: Bool, userInitiated: Bool = false) {
         let key = NoteStore.lineageKey(url)
+        if needed && userInitiated { retriesAsCommand.insert(key) } else { retriesAsCommand.remove(key) }
         conflictRetries[key]?.cancel()
         conflictRetries[key] = nil
         guard needed else {
@@ -2421,7 +2422,7 @@ final class NoteStore {
             guard let self, self.storageGeneration == generation else { return }
             self.conflictRetries[key] = nil
             // The versions are asked for, and read, off the main thread.
-            self.resolveConflictsInBackground(files: [url])
+            self.resolveConflictsInBackground(files: [url], userInitiated: self.retriesAsCommand.contains(key))
         }
     }
 
@@ -2460,7 +2461,7 @@ final class NoteStore {
         // them would take edits, archiving or deleting.
         let hasAliases = duplicateAliases.values.contains { dirKey($0.url.deletingLastPathComponent()) == dirKey(dir) }
         if sawDuplicate || hasAliases {
-            let healed = registerDuplicateAliases(in: dir)
+            let healed = registerDuplicateAliases(in: dir, folderIsWhole: directory.skipped.isEmpty)
             if !healed.isEmpty {
                 let fresh = loadAll(from: dir)
                 notifyObservers(.external(healed))
@@ -2589,7 +2590,7 @@ final class NoteStore {
             }
         }
         recordSuccess()
-        recordWrite(note, to: url, merged: asMerge)
+        recordWrite(note, to: url, bytes: Fingerprint(of: data), merged: asMerge)
         OwnWriteLog.shared.record(url)
         return .success(Fingerprint(of: data))
     }
@@ -2607,7 +2608,8 @@ final class NoteStore {
         commitDuplicateId(at: from)
         var to = requested
         if fm.fileExists(atPath: to.path) {
-            let same = (try? Data(contentsOf: to)) == (try? Data(contentsOf: from))
+            var same = false
+            if case let .bytes(there) = readBytes(to), case let .bytes(here) = readBytes(from) { same = there == here }
             if same {
                 try? fm.removeItem(at: to)
             } else {
@@ -2865,13 +2867,14 @@ final class NoteStore {
     /// memory is made from the original's and the copy's file name, so both Macs
     /// give the same copy the same id. The id goes into the file with the first save of
     /// an edit of the copy, or when it is moved. Returns the ids that were involved.
-    private func registerDuplicateAliases(in dir: URL) -> Set<UUID> {
+    private func registerDuplicateAliases(in dir: URL, folderIsWhole: Bool) -> Set<UUID> {
         var touched = Set<UUID>()
         let copies = duplicateCopies(in: dir)
         // A file whose pair is gone is a note of its own again.
         let current = Set(copies.map { fileKey($0.url) })
+        // A file that has not downloaded may be the other file of a pair.
         for (key, alias) in duplicateAliases
-        where dirKey(alias.url.deletingLastPathComponent()) == dirKey(dir) && !current.contains(key) {
+        where folderIsWhole && dirKey(alias.url.deletingLastPathComponent()) == dirKey(dir) && !current.contains(key) {
             duplicateAliases[key] = nil
             touched.formUnion([alias.original, alias.alias])
         }
@@ -2909,15 +2912,19 @@ final class NoteStore {
         _ = reassignId(of: url, expecting: snapshot, to: alias.alias)
     }
 
-    /// Write each copy's own id into the files of the folder of `url` that share its id.
-    /// The file that keeps the id is about to leave, and a copy left behind would then
-    /// be taken for that note.
+    /// A file that keeps an id is about to leave while copies of it stay: each copy takes the
+    /// id it showed (`duplicateAliases`) into its file, or a relaunch would show it under the
+    /// leaving file's id. A copy that moves leaves the others as they are.
     private func commitDuplicateIds(besides url: URL) {
-        let dir = url.deletingLastPathComponent()
-        guard case let .snapshot(moving) = readFile(url, aliased: false) else { return }
-        for copy in duplicateCopies(in: dir) where copy.url != url && copy.snapshot.note.id == moving.note.id {
-            let alias = NoteStore.aliasId(original: moving.note.id, fileName: copy.url.lastPathComponent)
-            _ = reassignId(of: copy.url, expecting: copy.snapshot, to: alias)
+        guard duplicateAliases[fileKey(url)] == nil, !duplicateAliases.isEmpty,
+              case let .snapshot(moving) = readFile(url, aliased: false) else { return }
+        let dir = dirKey(url.deletingLastPathComponent())
+        for alias in duplicateAliases.values
+        where alias.original == moving.note.id && dirKey(alias.url.deletingLastPathComponent()) == dir {
+            guard case let .snapshot(copy) = readFile(alias.url, aliased: false), copy.note.id == alias.original else {
+                continue
+            }
+            _ = reassignId(of: alias.url, expecting: copy, to: alias.alias)
         }
     }
 
@@ -2954,7 +2961,7 @@ final class NoteStore {
         guard let back = readSnapshot(url), back.fingerprint == Fingerprint(of: updated), back.note.id == newId else {
             return false
         }
-        recordWrite(back.note, to: url, merged: true)
+        recordWrite(back.note, to: url, bytes: back.fingerprint, merged: true)
         return true
     }
 

@@ -748,19 +748,46 @@ final class JSONMigrationTests: XCTestCase {
         XCTAssertTrue(texts.contains { $0.contains("newer text") })
     }
 
-    func testAFileThatMovesNeverReplacesAnotherNotesFileOfTheSameName() throws {
+    /// A note comes back from the trash where an archived file of the same note, with other
+    /// text, already stands: the restored file must not replace it.
+    func testRestoringNeverReplacesAnArchivedFileOfTheSameNoteThatHoldsOtherText() throws {
+        let id = UUID()
         let store = NoteStore(rootURL: root)
         store.offMain = .inline
-        let note = makeNote("one", id: UUID())
+        var note = makeNote("trashed text", id: id)
         store.save(note)
-        let moving = try XCTUnwrap(files("notes", ext: "md").first)
-        let other = root.appendingPathComponent("archive").appendingPathComponent(moving.lastPathComponent)
-        try "someone else's text".write(to: other, atomically: true, encoding: .utf8)
+        store.discardActive(note)
+        note.content = "archived text"
+        let name = try XCTUnwrap(files(".trash", ext: "md").first).lastPathComponent
+        try store.recoveryText(for: note).write(
+            to: root.appendingPathComponent("archive").appendingPathComponent(name), atomically: true, encoding: .utf8)
+        let relaunched = NoteStore(rootURL: root)
+        relaunched.offMain = .inline
 
-        store.archive(note)
+        relaunched.restoreFromTrash(try XCTUnwrap(relaunched.loadTrashed().first))
 
-        XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), "someone else's text")
-        XCTAssertEqual(try files("archive", ext: "md").count, 2)
+        let texts = try (files("archive", ext: "md") + files("notes", ext: "md"))
+            .map { try String(contentsOf: $0, encoding: .utf8) }
+        XCTAssertEqual(texts.count, 2)
+        XCTAssertTrue(texts.contains { $0.contains("trashed text") })
+        XCTAssertTrue(texts.contains { $0.contains("archived text") })
+    }
+
+    /// Three files with one id: archiving one copy writes nothing into the other copy.
+    func testArchivingOneCopyLeavesTheOtherCopyAlone() throws {
+        let id = UUID()
+        let (store, copy) = try makeCopyOfAnEditedNote(id: id)
+        let second = copy.deletingLastPathComponent().appendingPathComponent("Second copy.md")
+        try (try String(contentsOf: copy, encoding: .utf8)).replacingOccurrences(of: "its own words", with: "more words")
+            .write(to: second, atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: second)
+        let notes = store.loadActive()
+        XCTAssertEqual(notes.count, 3)
+        let firstCopy = try XCTUnwrap(notes.first { $0.content.contains("its own words") })
+
+        store.archive(firstCopy)
+
+        XCTAssertEqual(try Data(contentsOf: second), before)
     }
 
     func testAnAliasIsDroppedWhenTheOtherFileOfThePairIsGone() throws {
@@ -773,6 +800,18 @@ final class JSONMigrationTests: XCTestCase {
         store.handleFileSystemEvent(.all)
 
         XCTAssertEqual(store.loadActive().map(\.id), [id], "the copy is a note of its own again, as after a relaunch")
+    }
+
+    func testAnAliasIsKeptWhileAFileOfTheFolderHasNotDownloaded() throws {
+        let id = UUID()
+        let (store, _) = try makeCopyOfAnEditedNote(id: id)
+        XCTAssertEqual(Set(store.loadActive().map(\.id)).count, 2)
+        let originalFile = try XCTUnwrap(files("notes", ext: "md").first { (try? String(contentsOf: $0, encoding: .utf8))?.contains("the original") == true })
+        store.isDataless = { $0.lastPathComponent == originalFile.lastPathComponent }
+
+        store.handleFileSystemEvent(.all)
+
+        XCTAssertFalse(store.loadActive().map(\.id).contains(id), "the copy took the original's id while the original is away")
     }
 
     func testThePreservedIdGoesToTheOldestFileWhenNoNameMatches() throws {
