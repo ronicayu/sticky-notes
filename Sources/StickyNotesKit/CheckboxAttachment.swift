@@ -51,9 +51,19 @@ final class TodoTextView: NSTextView {
         drawCheckboxes(in: dirtyRect)
     }
 
+    /// The characters laid out inside `rect`, in view coordinates, so that walking attributes
+    /// costs what is on screen and not the length of the note.
+    private func characterRange(in rect: NSRect) -> NSRange {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage else { return NSRange(location: 0, length: 0) }
+        let local = rect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let glyphs = lm.glyphRange(forBoundingRect: local, in: tc)
+        let characters = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        return NSIntersectionRange(characters, NSRange(location: 0, length: storage.length))
+    }
+
     private func drawCheckboxes(in dirtyRect: NSRect) {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return }
-        let full = NSRange(location: 0, length: storage.length)
+        let full = characterRange(in: dirtyRect)
 
         storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, _ in
             guard value is NSValue else { return }
@@ -466,7 +476,7 @@ final class TodoTextView: NSTextView {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return [] }
         var regions: [(rect: NSRect, cursor: NSCursor)] = []
         let visible = visibleRect
-        let full = NSRange(location: 0, length: storage.length)
+        let full = characterRange(in: visible)
         storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, _ in
             guard value is NSValue else { return }
             let rect = self.boundingRectInView(for: range, lm: lm, tc: tc)
@@ -496,7 +506,7 @@ final class TodoTextView: NSTextView {
 
     private func checkboxStartIndex(at point: NSPoint) -> Int? {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return nil }
-        let full = NSRange(location: 0, length: storage.length)
+        let full = characterRange(in: NSRect(x: bounds.minX, y: point.y - 1, width: bounds.width, height: 2))
         var hit: Int?
         storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, stop in
             guard value is NSValue else { return }

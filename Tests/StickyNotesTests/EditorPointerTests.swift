@@ -40,6 +40,26 @@ import XCTest
         XCTAssertLessThan(hand.midY, arrow.midY, "the link is on the first line, above the task (the view is flipped)")
     }
 
+    func testOnlyWhatIsOnScreenIsWalkedInALongNote() {
+        let lines = (0..<1500).map { "- [ ] task [link \($0)](https://example.com/\($0))" }.joined(separator: "\n")
+        let editor = editor(lines)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        scroll.documentView = editor.textView
+        window.contentView = scroll
+        editor.textView.frame.size.height = 30_000
+        editor.textView.layoutManager?.ensureLayout(for: editor.textView.textContainer!)
+
+        let started = DispatchTime.now().uptimeNanoseconds
+        let regions = editor.textView.cursorRegions()
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
+
+        XCTAssertFalse(regions.isEmpty)
+        XCTAssertLessThan(regions.count, 120, "regions for the visible lines only")
+        XCTAssertLessThan(elapsed, 8, "walking 1500 lines took \(elapsed) ms")
+        let visible = editor.textView.visibleRect
+        XCTAssertTrue(regions.allSatisfy { $0.rect.intersects(visible) })
+    }
+
     func testPlainTextHasNoSpecialPointer() {
         XCTAssertTrue(editor("only words here").textView.cursorRegions().isEmpty)
     }
