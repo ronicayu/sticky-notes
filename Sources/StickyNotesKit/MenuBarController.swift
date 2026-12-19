@@ -23,6 +23,7 @@ import KeyboardShortcuts
     private var dailyNoteItem: NSMenuItem!
     private var storageWarningItem: NSMenuItem!
     private var showLabelsItem: NSMenuItem!
+    private(set) var statusSourceItem: NSMenuItem!
 
     init(
         store: NoteStore,
@@ -126,6 +127,9 @@ import KeyboardShortcuts
         add("Bigger Text", #selector(DeskController.increaseTextSize), target: desk, key: "+", to: viewMenu)
         add("Smaller Text", #selector(DeskController.decreaseTextSize), target: desk, key: "-", to: viewMenu)
         add("Actual Size", #selector(DeskController.resetTextSize), target: desk, key: "0", to: viewMenu)
+        viewMenu.addItem(.separator())
+        let sourceItem = add("Show Markdown Source", #selector(DeskController.toggleMarkdownSource), target: desk, key: "u", to: viewMenu)
+        sourceItem.keyEquivalentModifierMask = [.command, .option]
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
@@ -209,6 +213,7 @@ import KeyboardShortcuts
         if updates.isAvailable {
             add("Check for Updates…", #selector(UpdateService.checkForUpdates(_:)), target: updates, to: menu)
         }
+        statusSourceItem = add("Show Markdown Source", #selector(DeskController.toggleMarkdownSource), target: desk, to: menu)
         add("Settings…", #selector(StorageCoordinator.openSettings), target: storage, key: ",", to: menu)
         add("Show Storage Folder", #selector(StorageCoordinator.revealStorage), target: storage, to: menu)
         menu.addItem(.separator())
@@ -240,6 +245,7 @@ import KeyboardShortcuts
         KeyboardShortcuts.disable(MenuBarController.menuShortcuts)
         hideAllItem.title = desk.notesHidden ? "Show All Notes" : "Hide All Notes"
         hideAllItem.isEnabled = desk.hasWindows
+        statusSourceItem.state = desk.showsMarkdownSource ? .on : .off
 
         // Rebuilt on open so newly added labels appear without a relaunch.
         showLabelsItem.submenu = makeLabelVisibilityMenu()

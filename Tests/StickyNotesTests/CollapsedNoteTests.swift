@@ -74,6 +74,19 @@ import XCTest
         XCTAssertTrue(buttons.allSatisfy { !$0.isHidden })
     }
 
+    func testAnUntitledNoteShowsItsFirstLineWithoutMarkersOnTheBar() throws {
+        var note = Note.makeNew(frame: NSRect(x: 40, y: 40, width: 240, height: 200), now: clock.now())
+        note.content = "## **Trip** plan\n- [ ] book"
+        store.save(note)
+        let controller = try open(note)
+        controller.toggleCollapse()
+
+        let label = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+        XCTAssertTrue(label.text.hasPrefix("Trip plan"), "text=\(label.text) spoken=\(label.spokenTitle ?? "nil")")
+        XCTAssertFalse(label.text.contains("#") || label.text.contains("*"))
+        XCTAssertEqual(label.accessibilityLabel()?.hasPrefix("Trip plan"), true)
+    }
+
     func testFocusingACollapsedNoteExpandsIt() throws {
         let note = seed("Groceries")
         let controller = try open(note)

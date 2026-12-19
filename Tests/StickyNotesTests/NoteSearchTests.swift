@@ -17,6 +17,32 @@ final class NoteSearchTests: XCTestCase {
         )
     }
 
+    // MARK: - Bar summary
+
+    func testTheBarSummaryTakesMarkdownMarkersOffTheFirstLine() {
+        let cases: [(String, String)] = [
+            ("# Plan for **the** week", "Plan for the week"),
+            ("- [ ] buy milk", "buy milk"),
+            ("  - [x] done *item*", "done item"),
+            ("12. second step", "second step"),
+            ("> quoted `code` text", "quoted code text"),
+            ("> > nested", "nested"),
+            ("see [[Other Note|alias]] and [a link](https://example.com)", "see alias and a link"),
+            ("~~gone~~ and _slanted_", "gone and slanted"),
+            ("snake_case_name stays", "snake_case_name stays"),
+            ("2 * 3 = 6", "2 * 3 = 6"),
+            ("\n\n  \n# \nreal line", "real line"),
+        ]
+        for (content, expected) in cases {
+            XCTAssertEqual(NoteSearch.barSummary(of: note(content: content)), expected, content)
+        }
+    }
+
+    func testTheBarSummaryPrefersTheTitleAndLeavesTheSearchSummaryAlone() {
+        XCTAssertEqual(NoteSearch.barSummary(of: note(title: "Groceries", content: "# other")), "Groceries")
+        XCTAssertEqual(NoteSearch.summary(of: note(content: "# Heading **x**")), "# Heading **x**")
+    }
+
     // MARK: - Fuzzy scoring
 
     func testSubsequenceMatchesScore() {

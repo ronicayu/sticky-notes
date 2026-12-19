@@ -78,6 +78,27 @@ import XCTest
         }
     }
 
+    func testShowMarkdownSourceIsCheckableInBothMenusAndUsesOptionCommandU() throws {
+        defer { MarkdownStyler.showsSource = false }
+        let view = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.submenu?.title == "View" }?.submenu)
+        let viewItem = try item(titled: "Show Markdown Source", in: view)
+        XCTAssertEqual(viewItem.keyEquivalent, "u")
+        XCTAssertEqual(viewItem.keyEquivalentModifierMask, [.command, .option])
+        let statusItem = try XCTUnwrap(menuBar.statusSourceItem)
+        let statusMenu = try XCTUnwrap(menuBar.statusMenu)
+
+        menuBar.menuWillOpen(statusMenu)
+        view.update()
+        XCTAssertEqual(statusItem.state, .off)
+        XCTAssertEqual(viewItem.state, .off)
+
+        desk.toggleMarkdownSource()
+        menuBar.menuWillOpen(statusMenu)
+        view.update()
+        XCTAssertEqual(statusItem.state, .on)
+        XCTAssertEqual(viewItem.state, .on)
+    }
+
     func testABundleWithoutAnUpdateFeedHasNoUpdateItem() throws {
         let menu = try XCTUnwrap(menuBar.statusMenu)
 

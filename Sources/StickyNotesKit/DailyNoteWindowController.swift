@@ -411,6 +411,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         DailyNote.saveState(state, settings: settings)
     }
 
+    /// Re-apply styling after the Show Markdown Source setting changes.
+    func restyleForSource() {
+        editor.restyle()
+    }
+
     /// Re-apply styling after the shared text size changes.
     func restyleForTextSize() {
         editor.applyTextSize()

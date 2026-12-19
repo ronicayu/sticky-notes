@@ -77,7 +77,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private func refreshCollapsedTitle() {
         // Most notes start in the body and have no title: the bar shows the first
         // line then, as the quick switcher does.
-        let shown = NoteSearch.summary(of: note)
+        let shown = NoteSearch.barSummary(of: note)
         let name = shown.isEmpty ? "Untitled" : shown
         guard let progress = MarkdownEditing.checkboxProgress(in: note.content) else {
             titleLabel.text = shown
@@ -933,6 +933,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         resizeGrip.needsDisplay = true
 
         editor.applyColors()
+    }
+
+    /// Re-apply styling after the Show Markdown Source setting changes.
+    func restyleForSource() {
+        editor.restyle()
     }
 
     /// Re-apply styling after the shared text size changes.

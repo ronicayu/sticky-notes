@@ -29,6 +29,7 @@ final class Settings {
         static let dailyTemplatePath = "dailyTemplatePath"
         static let hiddenLabels = "hiddenLabels"
         static let bodyFontSize = "bodyFontSize"
+        static let showMarkdownSource = "showMarkdownSource"
     }
 
     var useICloud: Bool {
@@ -102,6 +103,12 @@ final class Settings {
             return Settings.clampFontSize(CGFloat(stored))
         }
         set { defaults.set(Double(Settings.clampFontSize(newValue)), forKey: Keys.bodyFontSize) }
+    }
+
+    /// Show every Markdown marker as plain text in all notes, the way Obsidian's source mode does.
+    var showMarkdownSource: Bool {
+        get { defaults.bool(forKey: Keys.showMarkdownSource) }
+        set { defaults.set(newValue, forKey: Keys.showMarkdownSource) }
     }
 
     static let defaultBodyFontSize: CGFloat = 13

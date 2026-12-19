@@ -178,6 +178,37 @@ enum NoteSearch {
         return String(first.prefix(200))
     }
 
+    /// What a collapsed note shows when it has no title: its first line with the Markdown
+    /// markers taken off. Search and link lookups keep using `summary(of:)`.
+    static func barSummary(of note: Note) -> String {
+        let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        for line in note.content.split(whereSeparator: \.isNewline) {
+            let stripped = strippingMarkers(String(line))
+            if !stripped.isEmpty { return String(stripped.prefix(200)) }
+        }
+        return ""
+    }
+
+    private static let leadingMarkers = try? NSRegularExpression(
+        pattern: #"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)?"#)
+    private static let inlineMarkers = try? NSRegularExpression(
+        pattern: #"\*\*|__|~~|`|(?<![\w*])\*(?=\S)|(?<=\S)\*(?![\w*])|(?<!\w)_(?=\S)|(?<=\S)_(?!\w)"#)
+    private static let links = try? NSRegularExpression(pattern: #"!?\[\[([^\]|]*\|)?([^\]]*)\]\]|!?\[([^\]]*)\]\([^)]*\)"#)
+
+    private static func strippingMarkers(_ line: String) -> String {
+        var text = line
+        func run(_ regex: NSRegularExpression?, _ template: String) {
+            guard let regex = regex else { return }
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+        }
+        run(leadingMarkers, "")
+        run(links, "$2$3")
+        run(inlineMarkers, "")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func line(at index: Int, in text: String) -> String {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard index >= 0, index < lines.count else { return summaryLine(of: text) }

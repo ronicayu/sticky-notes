@@ -4,7 +4,7 @@ import AppKit
 /// them are showing, where new ones go, and what happens to them when the store
 /// changes underneath them. Capture, menus and storage settings all act on the
 /// desk through this one object.
-@MainActor final class DeskController: NSObject {
+@MainActor final class DeskController: NSObject, NSMenuItemValidation {
     private let store: NoteStore
     private let settings: Settings
     /// Where every note window sits on this Mac. Never synced.
@@ -55,6 +55,7 @@ import AppKit
         self.recovery = recovery
         super.init()
         MarkdownStyler.baseFontSize = settings.bodyFontSize
+        MarkdownStyler.showsSource = settings.showMarkdownSource
         // The store sweeps on the main queue. A window with unsaved text writes
         // it before its conflict versions are merged, so the merge has it.
         store.beforeResolvingConflicts = { [weak self] id in
@@ -713,6 +714,26 @@ import AppKit
             controller.restyleForTextSize()
         }
         dailyNoteController?.restyleForTextSize()
+    }
+
+    // MARK: - Markdown source
+
+    @objc func toggleMarkdownSource() {
+        settings.showMarkdownSource.toggle()
+        MarkdownStyler.showsSource = settings.showMarkdownSource
+        for controller in windowControllers.values {
+            controller.restyleForSource()
+        }
+        dailyNoteController?.restyleForSource()
+    }
+
+    var showsMarkdownSource: Bool { settings.showMarkdownSource }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleMarkdownSource) {
+            item.state = showsMarkdownSource ? .on : .off
+        }
+        return true
     }
 
     // MARK: - Daily note

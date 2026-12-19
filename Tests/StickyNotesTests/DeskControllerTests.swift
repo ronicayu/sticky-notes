@@ -311,6 +311,49 @@ import XCTest
         XCTAssertEqual(size, isolated.settings.bodyFontSize)
     }
 
+    // MARK: - Markdown source
+
+    func testShowMarkdownSourceIsRememberedAndRestylesOpenNotesLive() throws {
+        defer { MarkdownStyler.showsSource = false }
+        var note = Note.makeNew(frame: NSRect(x: 40, y: 40, width: 240, height: 200), now: clock.now())
+        note.content = "- a\n\t- [ ] b"
+        store.save(note)
+        desk.restoreActiveNotes()
+        let storage = try XCTUnwrap(desk.windowControllers[note.id]).editor.textStorage
+        XCTAssertNotNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+        XCTAssertNotNil(storage.attribute(.checkboxRange, at: 8, effectiveRange: nil))
+
+        desk.toggleMarkdownSource()
+        XCTAssertTrue(isolated.settings.showMarkdownSource)
+        XCTAssertNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+        XCTAssertNil(storage.attribute(.checkboxRange, at: 8, effectiveRange: nil))
+        XCTAssertEqual(storage.string, "- a\n\t- [ ] b", "the file is not touched")
+
+        desk.toggleMarkdownSource()
+        XCTAssertFalse(isolated.settings.showMarkdownSource)
+        XCTAssertNotNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+    }
+
+    func testANewDeskStartsInTheSavedSourceMode() {
+        defer { MarkdownStyler.showsSource = false }
+        isolated.settings.showMarkdownSource = true
+        _ = makeDesk()
+        XCTAssertTrue(MarkdownStyler.showsSource)
+    }
+
+    func testShowMarkdownSourceReachesTheDailyNote() throws {
+        defer { MarkdownStyler.showsSource = false }
+        try useVault()
+        desk.toggleDailyNote()
+        let daily = try XCTUnwrap(desk.dailyNote)
+        daily.editor.replaceText("- a\n\t- b")
+        XCTAssertNotNil(daily.editor.textStorage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+
+        desk.toggleMarkdownSource()
+
+        XCTAssertNil(daily.editor.textStorage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+    }
+
     // MARK: - Daily note
 
     private func useVault() throws {
