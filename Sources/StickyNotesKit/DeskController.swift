@@ -42,6 +42,9 @@ import AppKit
     /// The note that was key when the palette opened. The palette is key while it is
     /// open, so the menus act on this one until the palette's command has run.
     private var paletteSubject: PaletteSubject?
+    /// True only while the palette gathers its commands and while one runs. The menus
+    /// act on the subject then; while the palette is merely open, the palette is key.
+    private var paletteIsActing = false
     private struct PaletteSubject {
         var note: NoteWindowController?
         var daily: DailyNoteWindowController?
@@ -152,13 +155,13 @@ import AppKit
     var hasWindows: Bool { !windowControllers.isEmpty }
 
     func focusedController() -> NoteWindowController? {
-        if let subject = paletteSubject { return subject.note }
+        if paletteIsActing, let subject = paletteSubject { return subject.note }
         return windowControllers.values.first { $0.window.map(isKeyWindow) == true }
     }
 
     /// The daily note, when its window is key.
     func focusedDailyNote() -> DailyNoteWindowController? {
-        if let subject = paletteSubject { return subject.daily }
+        if paletteIsActing, let subject = paletteSubject { return subject.daily }
         return dailyNoteController?.window?.isKeyWindow == true ? dailyNoteController : nil
     }
 
@@ -642,6 +645,9 @@ import AppKit
             actionPalette = ActionPaletteController(
                 menus: { [weak self] in self?.paletteMenus() ?? [] },
                 flattening: ["Notes"],
+                gather: { [weak self] menus, flattening in
+                    self?.whilePaletteActs { ActionPalette.commands(from: menus, flattening: flattening) } ?? []
+                },
                 onRun: { [weak self] command in self?.runPaletteCommand(command) },
                 onDismiss: { [weak self] reason in self?.paletteWasDismissed(reason) }
             )
@@ -653,9 +659,19 @@ import AppKit
     /// The command runs with the note that was key still the one the menus act on, and
     /// that note is key again, so it behaves as it does from its own menu item.
     private func runPaletteCommand(_ command: PaletteCommand) {
-        restoreKey(to: paletteSubject)
-        command.run()
+        let subject = paletteSubject
+        restoreKey(to: subject)
+        whilePaletteActs { command.run() }
         paletteSubject = nil
+        // A command that took focus away from an empty new note leaves it as the
+        // note's own menu items would.
+        if let note = subject?.note, note.window.map(isKeyWindow) != true { note.sweepIfAbandoned() }
+    }
+
+    private func whilePaletteActs<T>(_ work: () -> T) -> T {
+        paletteIsActing = true
+        defer { paletteIsActing = false }
+        return work()
     }
 
     private func paletteWasDismissed(_ reason: ActionPaletteController.Dismissal) {

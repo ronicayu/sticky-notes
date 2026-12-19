@@ -243,15 +243,90 @@ import XCTest
         XCTAssertTrue(palette.isVisible)
     }
 
-    func testTheNoteThatWasKeyStaysTheTargetWhileThePaletteIsKey() throws {
+    func testThePaletteActsOnTheNoteThatWasKeyEvenThoughItIsKeyItself() throws {
         let note = try openNote()
         let palette = try openPalette()
         keyWindow = palette.window
+        XCTAssertTrue(try command("Float on Top", in: palette).isEnabled, "the commands were gathered without the note")
 
-        XCTAssertTrue(desk.focusedController() === note)
         run("Float on Top", in: palette)
+
         XCTAssertEqual(note.floatLevel, .desktop)
         XCTAssertNil(desk.focusedController(), "the note was still the target after the command ran")
+    }
+
+    func testTheNoteMenuShortcutsDoNotReachTheNoteWhileThePaletteIsOpen() throws {
+        let note = try openNote()
+        let id = note.noteId
+        let palette = try openPalette()
+        keyWindow = palette.window
+        let window = try XCTUnwrap(palette.window)
+        let mainMenu = try XCTUnwrap(NSApp.mainMenu)
+
+        XCTAssertNil(desk.focusedController())
+        func press(_ key: String, _ flags: NSEvent.ModifierFlags) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 13
+            ))
+            _ = mainMenu.performKeyEquivalent(with: event)
+        }
+        try press("w", .command)
+        try press("m", .command)
+        try press("2", .command)
+
+        XCTAssertNil(store.loadArchived().first { $0.id == id }, "⌘W archived the note under the palette")
+        XCTAssertFalse(note.isCollapsed)
+        XCTAssertEqual(note.color, .yellow)
+        XCTAssertTrue(palette.isVisible)
+    }
+
+    func testACommandThatMovesFocusAwayFromAnEmptyNewNoteSweepsItAsItsMenuItemWould() throws {
+        let id = desk.makeNote()
+        let note = try XCTUnwrap(desk.windowControllers[id])
+        keyWindow = note.window
+        let palette = try openPalette()
+        keyWindow = nil
+        note.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: note.window))
+
+        run("Find Note", in: palette)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertNil(desk.windowControllers[id], "the empty note was left on the desk")
+        desk.switcher?.dismiss()
+    }
+
+    func testASwitchThatIsOnShowsACheckAndSaysSo() throws {
+        _ = try openNote()
+        XCTAssertFalse(desk.showsMarkdownSource)
+        var palette = try openPalette()
+        palette.search("Show Markdown Source")
+        XCTAssertFalse(try XCTUnwrap(palette.commands.first).isOn)
+        XCTAssertFalse(try XCTUnwrap(palette.rowView(0)).showsCheck)
+        palette.perform(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertTrue(desk.showsMarkdownSource)
+
+        palette = try openPalette()
+        palette.search("Show Markdown Source")
+        XCTAssertTrue(try XCTUnwrap(palette.commands.first).isOn)
+        let row = try XCTUnwrap(palette.rowView(0))
+        XCTAssertTrue(row.showsCheck)
+        XCTAssertEqual(row.accessibilityValue() as? String, "on")
+        desk.toggleMarkdownSource()
+    }
+
+    func testADimmedCommandIsReportedAsDisabledAndTheRowKeepsItsOwnRole() throws {
+        _ = try openNote()
+        keyWindow = nil
+        let palette = try openPalette()
+        palette.search("Float on Top")
+        let row = try XCTUnwrap(palette.rowView(0))
+        XCTAssertFalse(row.isAccessibilityEnabled())
+        XCTAssertNotEqual(row.accessibilityRole(), .row)
+
+        palette.search("New Note")
+        XCTAssertTrue(try XCTUnwrap(palette.rowView(0)).isAccessibilityEnabled())
     }
 
     // MARK: - Keyboard
@@ -287,17 +362,6 @@ import XCTest
         let palette = try openPalette()
         for _ in 0..<(palette.titles.count + 5) { palette.perform(#selector(NSResponder.moveDown(_:))) }
         XCTAssertEqual(palette.selectedRow, palette.titles.count - 1)
-    }
-
-    func testClosingThePaletteEndsItsHoldOnTheTargetNote() throws {
-        let note = try openNote()
-        let palette = try openPalette()
-        keyWindow = nil
-        XCTAssertTrue(desk.focusedController() === note)
-
-        palette.perform(#selector(NSResponder.cancelOperation(_:)))
-
-        XCTAssertNil(desk.focusedController())
     }
 
     // MARK: - Opening

@@ -8,6 +8,9 @@ struct PaletteCommand {
     let isEnabled: Bool
     let item: NSMenuItem
 
+    /// A switch that is on, as its menu item shows it with a check mark.
+    var isOn: Bool { item.state == .on }
+
     /// Send the item's action to its target, as choosing it in its menu does.
     @MainActor func run() {
         guard let action = item.action else { return }
@@ -100,6 +103,7 @@ final class ActionPaletteController: NSWindowController, NSTableViewDataSource, 
 
     private let menus: () -> [NSMenu]
     private let flattening: Set<String>
+    private let gather: ([NSMenu], Set<String>) -> [PaletteCommand]
     private let onRun: (PaletteCommand) -> Void
     private let onDismiss: (Dismissal) -> Void
 
@@ -115,10 +119,12 @@ final class ActionPaletteController: NSWindowController, NSTableViewDataSource, 
     /// now. `onRun` is given the command after the palette has gone.
     init(
         menus: @escaping () -> [NSMenu], flattening: Set<String> = [],
+        gather: @escaping ([NSMenu], Set<String>) -> [PaletteCommand] = { ActionPalette.commands(from: $0, flattening: $1) },
         onRun: @escaping (PaletteCommand) -> Void, onDismiss: @escaping (Dismissal) -> Void
     ) {
         self.menus = menus
         self.flattening = flattening
+        self.gather = gather
         self.onRun = onRun
         self.onDismiss = onDismiss
 
@@ -161,7 +167,7 @@ final class ActionPaletteController: NSWindowController, NSTableViewDataSource, 
     /// Load the commands and reset the query, without presenting.
     func prepare() {
         isClosing = false
-        all = ActionPalette.commands(from: menus(), flattening: flattening)
+        all = gather(menus(), flattening)
         searchField.stringValue = ""
         runQuery("")
     }
@@ -319,6 +325,24 @@ final class ActionPaletteController: NSWindowController, NSTableViewDataSource, 
         let next = max(0, min(results.count - 1, (current < 0 ? 0 : current) + delta))
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
+        announce(results[next])
+    }
+
+    /// Focus stays in the search field, so VoiceOver is told which command is
+    /// highlighted.
+    private func announce(_ command: PaletteCommand) {
+        var text = command.title
+        if command.isOn { text += ", on" }
+        if !command.isEnabled { text += ", unavailable" }
+        NSAccessibility.post(
+            element: searchField, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
+    }
+
+    /// The row's view, once the table has made it.
+    func rowView(_ row: Int) -> ActionPaletteCell? {
+        tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActionPaletteCell
     }
 
     @objc private func rowClicked() {
@@ -376,15 +400,23 @@ private final class ActionPalettePanel: NSPanel {
 
 // MARK: - Row
 
-private final class ActionPaletteCell: NSView {
+final class ActionPaletteCell: NSView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("actionPaletteCell")
 
+    private let checkLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = NSTextField(labelWithString: "")
+
+    /// Whether the check mark of a switch that is on is showing.
+    var showsCheck: Bool { checkLabel.stringValue == "✓" }
 
     init() {
         super.init(frame: .zero)
         identifier = ActionPaletteCell.reuseIdentifier
+        checkLabel.translatesAutoresizingMaskIntoConstraints = false
+        checkLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        checkLabel.alignment = .center
+        checkLabel.setAccessibilityElement(false)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = NSFont.systemFont(ofSize: 13)
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -393,10 +425,14 @@ private final class ActionPaletteCell: NSView {
         shortcutLabel.textColor = .secondaryLabelColor
         shortcutLabel.alignment = .right
         shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(checkLabel)
         addSubview(titleLabel)
         addSubview(shortcutLabel)
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            checkLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            checkLabel.widthAnchor.constraint(equalToConstant: 16),
+            checkLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: checkLabel.trailingAnchor, constant: 4),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: shortcutLabel.leadingAnchor, constant: -8),
             shortcutLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -409,8 +445,10 @@ private final class ActionPaletteCell: NSView {
     func configure(with command: PaletteCommand) {
         titleLabel.stringValue = command.title
         titleLabel.textColor = command.isEnabled ? .labelColor : .tertiaryLabelColor
+        checkLabel.stringValue = command.isOn ? "✓" : ""
         shortcutLabel.stringValue = command.shortcut
         setAccessibilityLabel(command.shortcut.isEmpty ? command.title : "\(command.title), \(command.shortcut)")
-        setAccessibilityRole(.row)
+        setAccessibilityValue(command.isOn ? "on" : nil)
+        setAccessibilityEnabled(command.isEnabled)
     }
 }
