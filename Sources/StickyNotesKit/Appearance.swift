@@ -35,10 +35,9 @@ enum Appearance {
     }
 
     /// Quieter ink, for supporting text like the footer date, label chips and list
-    /// numbers. Still legible on every paper: at least 4.5:1 for the lightest
-    /// paper in light mode and the brightest in dark mode.
+    /// numbers. Still legible on every paper: at least 4.5:1 on all seven, light and dark.
     static var secondaryInk: NSColor {
-        (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.60 : 0.55)
+        (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.60)
     }
 
     /// A wash that reads as a raised chip on either paper.
