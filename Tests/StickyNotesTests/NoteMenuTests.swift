@@ -130,6 +130,8 @@ import XCTest
         }
         store.otherVersionsRemover = { _ in present = false }
         store.lineage.reset()
+        // The versions are marked resolved on the calling thread, so the count is final when the call returns.
+        store.offMain = .inline
         return ({ resolved }, { present = false })
     }
 
