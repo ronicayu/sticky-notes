@@ -203,6 +203,10 @@ final class TodoTextView: NSTextView {
             insertAsParagraph(markdown)
             return
         }
+        if let markdown = richMarkdown(from: NSPasteboard.general) {
+            insertText(markdown)
+            return
+        }
         let selection = selectedRange()
         guard selection.length > 0,
               let pasted = NSPasteboard.general.string(forType: .string)?
@@ -224,6 +228,35 @@ final class TodoTextView: NSTextView {
         textStorage?.replaceCharacters(in: selection, with: replacement)
         didChangeText()
         setSelectedRange(NSRange(location: selection.location + (replacement as NSString).length, length: 0))
+    }
+
+    /// The Markdown for rich text or HTML on the pasteboard, or nil when it holds only plain text,
+    /// text that is Markdown already, or a URL for the link rule below.
+    private func richMarkdown(from pasteboard: NSPasteboard) -> String? {
+        guard !hasMarkedText(), var markdown = RichPaste.markdown(from: pasteboard) else { return nil }
+        let ns = string as NSString
+        let selection = selectedRange()
+        let lineStart = ns.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        // Inside a line a heading or list mark would turn the line into something else.
+        if selection.location > lineStart && !markdown.contains("\n") { markdown = RichPaste.withoutBlockMarker(markdown) }
+        return markdown
+    }
+
+    /// Plain text, whatever else is on the pasteboard: the text is put in as it is.
+    override func pasteAsPlainText(_ sender: Any?) {
+        guard !hasMarkedText(), let text = NSPasteboard.general.string(forType: .string) else {
+            super.pasteAsPlainText(sender)
+            return
+        }
+        insertText(text)
+    }
+
+    private func insertText(_ text: String) {
+        let selection = selectedRange()
+        guard shouldChangeText(in: selection, replacementString: text) else { return }
+        textStorage?.replaceCharacters(in: selection, with: text)
+        didChangeText()
+        setSelectedRange(NSRange(location: selection.location + (text as NSString).length, length: 0))
     }
 
     /// Drop the reference on its own line — an image sitting mid-sentence
