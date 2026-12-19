@@ -118,6 +118,7 @@ final class SlashReplacement: NSObject {
         textView.todoDelegate = self
         textView.didUnmarkText = { [weak self] in self?.reportTextHeldBackWhileComposing() }
         textView.willResignFirstResponder = { [weak self] in self?.endComposition() }
+        textView.onMouseSelectionEnded = { [weak self] in self?.refreshMarkerVisibility() }
         layoutManager.delegate = markerLayout
         textView.attachmentHandler = { [weak store] pasteboard in
             guard let store = store else { return nil }
@@ -402,7 +403,7 @@ final class SlashReplacement: NSObject {
             // Typing moves the caret before it reports the change, and that report
             // restyles. If none comes, the check restyles instead.
             checkForUnreportedEdit()
-        } else {
+        } else if !textView.isSelectingWithMouse {
             refreshMarkerVisibility()
         }
         // Caret moved away from the active `#word` → kill the panel.

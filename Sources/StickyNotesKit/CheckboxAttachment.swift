@@ -117,7 +117,23 @@ final class TodoTextView: NSTextView {
             onCommandDragEnded?()
             return
         }
+        beginMouseSelection()
         super.mouseDown(with: event)
+        endMouseSelection()
+    }
+
+    /// True from a mouse press in the text until the button is let go. The markers do not show
+    /// or hide while it is, or the text would move sideways under the pointer that is selecting it.
+    private(set) var isSelectingWithMouse = false
+    /// Called when a press ends, so that the markers can settle on the selection it made.
+    var onMouseSelectionEnded: (() -> Void)?
+
+    func beginMouseSelection() { isSelectingWithMouse = true }
+
+    func endMouseSelection() {
+        guard isSelectingWithMouse else { return }
+        isSelectingWithMouse = false
+        onMouseSelectionEnded?()
     }
 
     /// Called after a ⌘-drag finishes, so the controller can snap the note.
