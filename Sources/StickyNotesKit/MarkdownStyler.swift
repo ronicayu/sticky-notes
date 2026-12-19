@@ -307,7 +307,10 @@ enum MarkdownStyler {
                 storage.addAttribute(.mdIndent, value: true, range: line.indent)
                 storage.addAttribute(.mdAtomic, value: 1, range: line.indent)
             }
-            storage.addAttribute(.mdAtomic, value: 2, range: unitText)
+            // Spaces after the first are text the person can put the caret in.
+            let atomic = line.checkbox != nil || line.contentStart == NSMaxRange(marker)
+                ? unitText : NSRange(location: marker.location, length: marker.length + 1)
+            storage.addAttribute(.mdAtomic, value: 2, range: atomic)
             if let box = line.checkbox { applyCheckbox(box, in: line, unit: unitText, to: storage, font: font) }
         }
     }
