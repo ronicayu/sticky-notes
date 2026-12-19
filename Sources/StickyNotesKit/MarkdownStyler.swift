@@ -49,6 +49,12 @@ enum MarkdownStyler {
     static let lineHeightMultiple: CGFloat = 1.14
     static let paragraphSpacing: CGFloat = 4
 
+    /// Height of one line of body text as the editor lays it out.
+    static func bodyLineHeight() -> CGFloat {
+        let font = NSFont.systemFont(ofSize: baseFontSize)
+        return ceil(NSLayoutManager().defaultLineHeight(for: font) * lineHeightMultiple)
+    }
+
     static func bodyParagraphStyle() -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = lineHeightMultiple

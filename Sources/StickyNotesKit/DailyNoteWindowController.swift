@@ -42,6 +42,15 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
     private static let chromeHeight: CGFloat = 26
     private static let collapsedTotalHeight: CGFloat = 26
+    private static let bodyTopGap: CGFloat = 2
+    private static let bodyBottomInset: CGFloat = 8
+
+    /// Smallest height of an expanded daily note: its bar, which has no title row
+    /// or footer, and three lines of body text at the current text size.
+    static var minimumExpandedHeight: CGFloat {
+        chromeHeight + bodyTopGap + 3 * MarkdownStyler.bodyLineHeight()
+            + 2 * MarkdownEditorController.Options.daily.verticalInset + bodyBottomInset
+    }
     private static let placeholder = "Waiting for today's note to download…"
 
     init(settings: Settings, store: NoteStore, clock: AppClock, scheduler: Scheduler = MainScheduler()) {
@@ -49,11 +58,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         self.clock = clock
         self.dailyDocument = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         self.state = DailyNote.loadState(settings: settings)
-        self.preCollapseHeight = max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
+        self.preCollapseHeight = max(CGFloat(state.height), DailyNoteWindowController.minimumExpandedHeight)
 
         let displayHeight: CGFloat = state.collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
+            : max(CGFloat(state.height), DailyNoteWindowController.minimumExpandedHeight)
         let rawFrame = NSRect(
             x: state.positionX,
             y: state.positionY,
@@ -224,8 +233,8 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
             scrollView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 6),
             scrollView.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -6),
-            scrollView.topAnchor.constraint(equalTo: dragZone.bottomAnchor, constant: 2),
-            scrollView.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor, constant: -8)
+            scrollView.topAnchor.constraint(equalTo: dragZone.bottomAnchor, constant: DailyNoteWindowController.bodyTopGap),
+            scrollView.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor, constant: -DailyNoteWindowController.bodyBottomInset)
         ])
     }
 
@@ -431,7 +440,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// A collapsed note may be as short as its bar; an expanded one may not.
     private func applyMinimumHeight(collapsed: Bool) {
         guard let window = window else { return }
-        let height = collapsed ? DailyNoteWindowController.collapsedTotalHeight : NoteWindow.minimumExpandedHeight
+        let height = collapsed ? DailyNoteWindowController.collapsedTotalHeight : DailyNoteWindowController.minimumExpandedHeight
         window.minSize = NSSize(width: NoteWindow.minimumWidth, height: height)
         window.contentMinSize = NSSize(width: NoteWindow.minimumWidth, height: height)
     }
@@ -452,7 +461,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         var frame = window.frame
         let target: CGFloat = collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : max(preCollapseHeight, NoteWindow.minimumExpandedHeight)
+            : max(preCollapseHeight, DailyNoteWindowController.minimumExpandedHeight)
         // Keep the top edge anchored so a collapse pulls the bottom up
         // rather than the title sliding off-screen.
         frame.origin.y += frame.size.height - target

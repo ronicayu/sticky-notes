@@ -149,6 +149,25 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// Height of the chrome strip when expanded: tall enough that a chrome
     /// button's whole hit area is inside it.
     static let chromeHeight: CGFloat = chromeHitSize
+    /// Space between the chrome strip's neighbours, as the constraints set them.
+    private static let bodyTopGap: CGFloat = 2
+    private static let bodyBottomGap: CGFloat = 2
+    private static let footerHeight: CGFloat = chromeHitSize
+    private static let footerBottomInset: CGFloat = 7
+    /// Lines of body text an expanded note always shows.
+    private static let minimumBodyLines: CGFloat = 3
+
+    /// Smallest height of an expanded note: every fixed part of the layout (chrome
+    /// strip, title row, footer) plus room for three lines of body text at the
+    /// current text size. It is also what keeps an open note clearly taller than
+    /// a collapsed bar.
+    static var minimumExpandedHeight: CGFloat {
+        let body = minimumBodyLines * MarkdownStyler.bodyLineHeight()
+            + 2 * MarkdownEditorController.Options.note.verticalInset
+        return chromeHeight + titleRowHeight(for: titleExpandedFont) + bodyTopGap
+            + body + bodyBottomGap + footerHeight + footerBottomInset
+    }
+
     /// Height of the title row sitting below the chrome when expanded: 28 at the
     /// default text size, taller when a large title would not fit in it.
     static func titleRowHeight(for font: NSFont) -> CGFloat {
@@ -194,12 +213,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         var layout = NoteWindowController.resolveLayout(
             for: note, in: layoutStore, placing: placing ?? NoteWindowController.placeOnPointerScreen
         )
+        if !layout.collapsed { layout.height = max(layout.height, Double(NoteWindowController.minimumExpandedHeight)) }
         self.geometry = layout
-        self.preCollapseHeight = max(CGFloat(layout.height), NoteWindow.minimumExpandedHeight)
+        self.preCollapseHeight = max(CGFloat(layout.height), NoteWindowController.minimumExpandedHeight)
 
         let displayHeight: CGFloat = layout.collapsed
             ? NoteWindowController.collapsedHeight
-            : max(CGFloat(layout.height), NoteWindow.minimumExpandedHeight)
+            : max(CGFloat(layout.height), NoteWindowController.minimumExpandedHeight)
         let rawFrame = NSRect(x: layout.x, y: layout.y, width: layout.width, height: displayHeight)
         let frame = NoteWindow.clampToVisibleScreen(rawFrame)
         let isOffScreen = frame.origin != rawFrame.origin || frame.size != rawFrame.size
@@ -389,14 +409,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             // Editor.
             scrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -14),
-            scrollView.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 2),
-            scrollView.bottomAnchor.constraint(equalTo: footerView.topAnchor, constant: -2),
+            scrollView.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: NoteWindowController.bodyTopGap),
+            scrollView.bottomAnchor.constraint(equalTo: footerView.topAnchor, constant: -NoteWindowController.bodyBottomGap),
 
             // Footer at the bottom of the body container.
             footerView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 14),
             footerView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -14),
-            footerView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -7),
-            footerView.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            footerView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -NoteWindowController.footerBottomInset),
+            footerView.heightAnchor.constraint(equalToConstant: NoteWindowController.footerHeight),
 
             dateLabel.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
             dateLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
@@ -918,6 +938,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         titleField.currentEditor()?.font = font
         titleHeightConstraint.constant = NoteWindowController.titleRowHeight(for: font)
         editor.applyTextSize()
+        applyMinimumHeight(collapsed: geometry.collapsed)
     }
 
     static func colorSwatch(for color: NoteColor) -> NSImage {
@@ -1080,13 +1101,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     /// The layout's height as shown when expanded: never below the minimum.
     private var expandedHeight: CGFloat {
-        max(CGFloat(geometry.height), NoteWindow.minimumExpandedHeight)
+        max(CGFloat(geometry.height), NoteWindowController.minimumExpandedHeight)
     }
 
     /// A collapsed note may be as short as its bar; an expanded one may not.
     private func applyMinimumHeight(collapsed: Bool) {
         guard let window = window else { return }
-        let height = collapsed ? NoteWindowController.collapsedHeight : NoteWindow.minimumExpandedHeight
+        let height = collapsed ? NoteWindowController.collapsedHeight : NoteWindowController.minimumExpandedHeight
         window.minSize = NSSize(width: NoteWindow.minimumWidth, height: height)
         window.contentMinSize = NSSize(width: NoteWindow.minimumWidth, height: height)
     }
@@ -1226,7 +1247,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             backgroundView.layer?.cornerRadius = 12
             dragZoneHeightConstraint.constant = NoteWindowController.chromeHeight
 
-            let newHeight = max(preCollapseHeight, NoteWindow.minimumExpandedHeight)
+            let newHeight = max(preCollapseHeight, NoteWindowController.minimumExpandedHeight)
             frame.origin.y -= newHeight - frame.size.height
             frame.size.height = newHeight
             // A collapsed note dragged near the bottom edge would otherwise
