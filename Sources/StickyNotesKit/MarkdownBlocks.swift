@@ -27,6 +27,9 @@ struct MarkdownBlocks {
         case rule
         case tableRow
         case frontmatter
+        /// A line of a block that is shown as it is written and holds no Markdown: a `$$` math
+        /// block, a `%%` comment, an HTML block.
+        case rawBlock
     }
 
     /// What one level of nesting is made of in a list.
@@ -80,6 +83,7 @@ struct MarkdownBlocks {
 
         var fullRange: NSRange { NSRange(location: range.location, length: range.length + terminatorLength) }
         var isListItem: Bool { kind == .bullet || kind == .ordered || kind == .task }
+        var isTask: Bool { checkbox != nil }
         var isBlank: Bool { kind == .blank }
         /// A line of an item that is not itself an item: a wrapped line, a second paragraph.
         var isContinuation: Bool { parent != nil && !isListItem && kind != .blank }
@@ -92,8 +96,8 @@ struct MarkdownBlocks {
     let length: Int
     private let unitByRoot: [Int: IndentUnit]
     /// True when some line is read in a way a CommonMark parser may read otherwise: a fence
-    /// inside a list item, or an item indented four columns with no list open. Such text is
-    /// styled whole, so that a part of it is never read without what it depends on.
+    /// inside a list item. Such text is styled whole, so that a part of it is never read
+    /// without what it depends on.
     let hasAmbiguousBlocks: Bool
 
     // MARK: - Reading
@@ -176,13 +180,14 @@ struct MarkdownBlocks {
     var chunkStarts: [Int] { lines.filter(\.startsChunk).map { $0.range.location } }
 
     /// What each line is as far as the lines around it can tell: 1 inside a fence, 2 in the
-    /// front matter, 0 elsewhere. A change in these far from an edit means the edit moved a
+    /// front matter, 3 in a verbatim block, 0 elsewhere. A change in these far from an edit means the edit moved a
     /// fence or the front matter, which reaches over everything between.
     var scanStates: [UInt8] {
         lines.map { line in
             switch line.kind {
             case .fence, .code: return 1
             case .frontmatter: return 2
+            case .rawBlock: return 3
             default: return 0
             }
         }
@@ -219,15 +224,24 @@ struct MarkdownBlocks {
         return result
     }
 
-    /// The text with the front matter blanked out, line breaks kept, so a parser that reads
-    /// it sees none and every position in it is still a position in `text`.
-    func maskingFrontmatter(in text: String) -> String {
-        guard let last = lines.lastIndex(where: { $0.kind == .frontmatter }) else { return text }
+    /// The text with the front matter, the verbatim blocks and the tables blanked out, line
+    /// breaks kept, so a parser that reads it sees no Markdown in them (a table keeps its
+    /// markers on show, so that its columns stay in line) and every position in it is still a
+    /// position in `text`. The first line of a block that ends a list becomes a rule, which ends
+    /// the list for the parser too; blank lines would let the list go on.
+    func maskingVerbatimBlocks(in text: String) -> String {
+        func isMasked(_ line: Line) -> Bool { line.kind == .frontmatter || line.kind == .rawBlock || line.kind == .tableRow }
+        guard lines.contains(where: isMasked) else { return text }
         let masked = NSMutableString(string: text)
-        for index in 0...last {
-            let range = lines[index].range
-            guard range.length > 0 else { continue }
-            masked.replaceCharacters(in: range, with: String(repeating: " ", count: range.length))
+        for (index, line) in lines.enumerated() where isMasked(line) {
+            guard line.range.length > 0 else { continue }
+            let startsBlock = index == 0 || lines[index - 1].kind != line.kind
+            let breaksList = line.kind == .tableRow || (line.kind == .rawBlock && startsBlock)
+            let rest = line.range.length - line.indent.length
+            let filler = breaksList && rest >= 3
+                ? String(repeating: " ", count: line.indent.length) + String(repeating: "*", count: rest)
+                : String(repeating: " ", count: line.range.length)
+            masked.replaceCharacters(in: line.range, with: filler)
         }
         return masked as String
     }
@@ -281,6 +295,14 @@ private struct Scanner {
     private var fence: (character: unichar, length: Int, owner: Int?)?
     private var tableOpen = false
     private var delimiterPending = false
+    /// The verbatim block that is open: how it ends, and the item it sits in.
+    private var rawBlock: (end: RawEnd, owner: Int?)?
+
+    private enum RawEnd: Equatable {
+        case blankLine
+        /// A line that holds one of these, compared without regard to case.
+        case text([String])
+    }
 
     private static let space: unichar = 0x20
     private static let tab: unichar = 0x09
@@ -370,6 +392,14 @@ private struct Scanner {
                 continue
             }
             if index == 0 { line.startsChunk = true }
+            if let open = rawBlock, !(open.end == .blankLine && isBlank(span)) {
+                classifyInsideRawBlock(&line, span: span, open: open)
+                lines.append(line)
+                previousBlank = false
+                index += 1
+                continue
+            }
+            if rawBlock != nil { rawBlock = nil }
             if let open = fence, !fenceEnds(at: span, open: open) {
                 classifyInsideFence(&line, span: span, index: index, open: open)
                 lines.append(line)
@@ -415,6 +445,105 @@ private struct Scanner {
         guard span.end - span.start >= 3 else { return false }
         for index in span.start..<(span.start + 3) where characters[index] != 0x2E { return false }
         return skipWhitespace(span.start + 3, span.end) == span.end
+    }
+
+    // MARK: Verbatim blocks
+
+    private mutating func classifyInsideRawBlock(
+        _ line: inout MarkdownBlocks.Line, span: Span, open: (end: RawEnd, owner: Int?)
+    ) {
+        line.kind = .rawBlock
+        line.parent = open.owner
+        line.depth = open.owner.map { lines[$0].depth } ?? 0
+        line.treeRoot = open.owner.flatMap { lines[$0].treeRoot }
+        let start = skipWhitespace(span.start, span.end)
+        line.indent = NSRange(location: span.start, length: start - span.start)
+        line.contentStart = start
+        if case .text(let ends) = open.end, contains(ends, in: span, from: span.start) { rawBlock = nil }
+    }
+
+    private func contains(_ needles: [String], in span: Span, from start: Int) -> Bool {
+        let lowered = needles.map { Array($0.lowercased().utf16) }
+        var position = start
+        while position < span.end {
+            for needle in lowered where position + needle.count <= span.end {
+                var matches = true
+                for (offset, expected) in needle.enumerated() {
+                    var actual = characters[position + offset]
+                    if actual >= 0x41 && actual <= 0x5A { actual += 0x20 }
+                    if actual != expected { matches = false; break }
+                }
+                if matches { return true }
+            }
+            position += 1
+        }
+        return false
+    }
+
+    private func hasPrefix(_ prefix: String, at start: Int, in span: Span) -> Bool {
+        let units = Array(prefix.utf16)
+        guard start + units.count <= span.end else { return false }
+        for (offset, expected) in units.enumerated() {
+            var actual = characters[start + offset]
+            if actual >= 0x41 && actual <= 0x5A { actual += 0x20 }
+            if actual != expected { return false }
+        }
+        return true
+    }
+
+    private static let blockTags: Set<String> = [
+        "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col",
+        "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure",
+        "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html",
+        "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option",
+        "p", "param", "section", "source", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title",
+        "tr", "track", "ul"
+    ]
+    private static let rawTags = ["script", "pre", "style", "textarea"]
+    private static let completeTag = try? NSRegularExpression(
+        pattern: #"^</?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*/?>\s*$"""#)
+
+    /// How the verbatim block that a line opens ends, when it opens one. `canInterrupt` is
+    /// false right under a paragraph, which an HTML tag on a line of its own does not interrupt.
+    private func rawBlockOpening(span: Span, from start: Int, canInterrupt: Bool) -> RawEnd? {
+        guard start < span.end else { return nil }
+        for token in ["$$", "%%"] where hasPrefix(token, at: start, in: span) {
+            // The same token again on the line is a one-line span, not a block.
+            return contains([token], in: span, from: start + 2) ? nil : .text([token])
+        }
+        guard characters[start] == 0x3C, start + 1 < span.end else { return nil }
+        if hasPrefix("<!--", at: start, in: span) { return .text(["-->"]) }
+        if hasPrefix("<![cdata[", at: start, in: span) { return .text(["]]>"]) }
+        if hasPrefix("<?", at: start, in: span) { return .text(["?>"]) }
+        let next = characters[start + 1]
+        let isLetter = (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A)
+        if next == 0x21, start + 2 < span.end {
+            let letter = characters[start + 2]
+            if (letter >= 0x41 && letter <= 0x5A) || (letter >= 0x61 && letter <= 0x7A) { return .text([">"]) }
+            return nil
+        }
+        guard isLetter || next == 0x2F else { return nil }
+        var nameStart = start + 1
+        if next == 0x2F { nameStart += 1 }
+        var nameEnd = nameStart
+        while nameEnd < span.end {
+            let unit = characters[nameEnd]
+            let isNameCharacter = (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A)
+                || (unit >= 0x30 && unit <= 0x39) || unit == 0x2D
+            if !isNameCharacter { break }
+            nameEnd += 1
+        }
+        let name = text.substring(with: NSRange(location: nameStart, length: nameEnd - nameStart)).lowercased()
+        let endsName = nameEnd == span.end || isWhitespace(characters[nameEnd]) || characters[nameEnd] == 0x3E
+            || (characters[nameEnd] == 0x2F && nameEnd + 1 < span.end && characters[nameEnd + 1] == 0x3E)
+        if next != 0x2F, Self.rawTags.contains(name), endsName || nameEnd == span.end {
+            return .text(Self.rawTags.map { "</\($0)>" })
+        }
+        if Self.blockTags.contains(name), endsName { return .blankLine }
+        guard canInterrupt, let regex = Self.completeTag else { return nil }
+        let candidate = text.substring(with: NSRange(location: start, length: span.end - start))
+        let whole = NSRange(location: 0, length: (candidate as NSString).length)
+        return regex.firstMatch(in: candidate, range: whole) != nil ? .blankLine : nil
     }
 
     // MARK: Fences
@@ -476,8 +605,7 @@ private struct Scanner {
         // Only a line that would belong to an open item reads as inside a list.
         let inList = stack.contains { $0.columns < indentColumns }
         let previousIsParagraph = previous?.kind == .paragraph && previous?.parent == nil && !afterBlank
-        // CommonMark reads a line indented by four columns with no list open as code, even if it
-        // starts with a marker. People who indent a list item mean a list item, so a marker wins.
+        // A line indented by four columns with no list open is code, even if it starts with a marker.
         let blockIndentOK = indentColumns < 4 || (inList && indentColumns > 0)
 
         if delimiterPending {
@@ -488,6 +616,16 @@ private struct Scanner {
                 attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
                 return
             }
+        }
+        if blockIndentOK,
+           let end = rawBlockOpening(span: span, from: start, canInterrupt: !previousIsParagraph) {
+            line.kind = .rawBlock
+            attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+            tableOpen = false
+            // A block that ends on its opening line has nothing after it to hide.
+            if case .text(let ends) = end, contains(ends, in: span, from: start + 2) { return }
+            rawBlock = (end, line.parent)
+            return
         }
         if blockIndentOK, let opening = fenceOpening(span: span, from: start) {
             line.kind = .fence
@@ -515,12 +653,11 @@ private struct Scanner {
         let previousIsText = !afterBlank && previous.map {
             $0.kind == .paragraph || ($0.isListItem && $0.contentRange.length > 0)
         } == true
-        if let item = listMarker(
+        if blockIndentOK, let item = listMarker(
             span: span, from: start, indentColumns: indentColumns, previousIsParagraph: previousIsParagraph,
             startsNestedAfterText: strictNesting && previousIsText
                 && (stack.last(where: { $0.columns <= indentColumns })?.columns ?? indentColumns) < indentColumns
         ) {
-            if indentColumns >= 4 && stack.isEmpty { hasAmbiguousBlocks = true }
             classifyItem(&line, item: item, span: span, index: index, indentColumns: indentColumns)
             tableOpen = false
             return
@@ -670,13 +807,14 @@ private struct Scanner {
         var marker = Marker(
             kind: kind, marker: NSRange(location: start, length: markerEnd - start), contentStart: contentStart,
             checkbox: nil, checked: false, number: number, character: characters[markerEnd - 1])
-        if kind == .bullet, contentStart + 3 <= span.end,
+        if contentStart + 3 <= span.end,
            characters[contentStart] == 0x5B, characters[contentStart + 2] == 0x5D {
             let state = characters[contentStart + 1]
             let tail = contentStart + 3
             if (state == Self.space || state == 0x78 || state == 0x58),
                tail == span.end || isWhitespace(characters[tail]) {
-                marker.kind = .task
+                // An ordered item with a box stays ordered, for its number; the box is what makes it a task.
+                if kind == .bullet { marker.kind = .task }
                 marker.checkbox = NSRange(location: contentStart, length: 3)
                 marker.checked = state != Self.space
                 marker.contentStart = skipWhitespace(tail, span.end)

@@ -32,7 +32,11 @@ import XCTest
         "![img](a.png)", "| a | b |\n|---|---|\n| 1 | 2 |", "---", "[[x]](y)", "**[nested](u)** and `[[w]]`",
         "- [ ] **bold task** [[Note]]", "- a\n  - nested **b**\n    - deeper `c`", "1. one\n2. two\n\t1. sub *x*",
         "* [ ] star task\n\t* [x] sub task", "- item\n  wrapped *line*\n- next", "+ plus\n+ plus *two*", "3) paren\n4) paren", "**粗体**与*斜体*和`代码`", "# 标题 二", "- [ ] 买菜，做饭", "全角：＊＊粗＊＊ ｜ ［［链接］］",
-        "[链接](https://例子.cn/路径) 和 ~~删除~~", "- 项目一\n- 项目二 **加粗**", "Setext\n=====", "[ref] and [other][ref]", "tab\there", "line one\nline two\nline three"
+        "[链接](https://例子.cn/路径) 和 ~~删除~~", "- 项目一\n- 项目二 **加粗**", "Setext\n=====", "[ref] and [other][ref]", "tab\there", "line one\nline two\nline three",
+        "> quote **bold** text\n> second line", "> [!note] Title here\n> body *text*", "> > nested quote\n> back", "> - a\n> - b",
+        "#### Fourth", "###### Sixth *x*", "***", "___", "- - -", "- [x] done **task**", "1. [ ] numbered task\n2. [x] done one",
+        "```swift\nlet x = 1\n```", "| h1 | h2 |\n| :-- | --: |\n| **a** | `b` |", "a line\n> quoted right after",
+        "text then\n---", "$$\nx = y_1\n$$", "%% hidden **note** %%", "中文段落，没有空格的一行很长的文字。\n第二行 **加粗**"
     ]
 
     /// Blocks whose reading depends on other paragraphs. Rare in the notes, so
@@ -42,16 +46,19 @@ import XCTest
         "<pre>\nraw\n\nraw</pre>", "---\ntitle: **x**\ntags:\n  - a\n# not a heading\n---", "- item\n\n    continued **here**", "    indented code", "  - nested later",
         "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>",
         "- a\n  ```\n  code **x**\n  ```\n- b", "- a\n  ```\n  - not an item\n\n  still code\n- b", "1. a\n   ```\n   x\n   ```\n2. b",
-        "      - deep **x**\n\n    text *y*", "a | b\n- c", "a | b\n---|---\nc | d\n- e", "a | b\n- | -\nc", "- a\n  1986. That year"
+        "      - deep **x**\n\n    text *y*", "a | b\n- c", "a | b\n---|---\nc | d\n- e", "a | b\n- | -\nc", "- a\n  1986. That year",
+        "$$\n- not item\n\n**not bold**\n$$\n- item", "%%\n- [ ] hidden\n\nstill hidden\n%%", "<div>\n- not item\n</div>\n\n- item",
+        "<!--\n# not heading\n\n- x\n-->", "```\n> not a quote\n\n# not heading\n```", "> [!tip]\n> ```\n> code\n> ```",
+        "    - four spaces\n    - again", "text\n    - lazy continuation", "- a\n\n  $$\n  - x\n  $$\n- b"
     ]
 
     private static let pieces = [
-        "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ",
+        "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ", "#### ", "> [!note] ", "1. [ ] ", "---", "\n> ",
         "\n\t", "\n  ", "\n    ", "    ", "  ", "|", " | ", "-|-", "2. ", "\n  - ", "\r\n", "- a\n  - b", "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
     ]
 
     private static let rareEditPieces = [
-        "```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}", "  ```\n", "\n  ```", "a | b\n", "---|---\n"
+        "```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}", "  ```\n", "\n  ```", "a | b\n", "---|---\n", "$$\n", "$$", "%%\n", "%%", "<div>\n", "-->", "</div>"
     ]
 
     private func makeNote(_ random: inout Random) -> String {
@@ -112,6 +119,10 @@ import XCTest
                 let same: Bool
                 if let scopeA = valueA as? MarkerScope, let scopeB = valueB as? MarkerScope {
                     same = NSEqualRanges(scopeA.range, scopeB.range)
+                } else if let fontA = valueA as? NSFont, let fontB = valueB as? NSFont {
+                    // Two fonts made the same way can differ as objects for a text with Chinese in it.
+                    same = fontA.fontName == fontB.fontName && fontA.pointSize == fontB.pointSize
+                        && fontA.fontDescriptor.symbolicTraits == fontB.fontDescriptor.symbolicTraits
                 } else if let valueA = valueA, let valueB = valueB {
                     same = (valueA as AnyObject).isEqual(valueB)
                 } else {

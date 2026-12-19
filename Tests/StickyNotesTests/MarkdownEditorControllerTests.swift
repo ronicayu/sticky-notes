@@ -497,7 +497,7 @@ import XCTest
     /// task toggles the same way in both.
     func testANoteAndTheDailyNoteToggleATabIndentedTaskIdentically() throws {
         _ = NSApplication.shared
-        let line = "\t- [ ] call back\nnext"
+        let line = "- up\n\t- [ ] call back\nnext"
         var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200))
         note.content = line
         store.save(note)
@@ -511,9 +511,9 @@ import XCTest
         type(line, into: dailyWindow.editor)
 
         for editor in [noteWindow.editor, dailyWindow.editor] {
-            editor.textViewDidToggleCheckbox(at: 3)
-            XCTAssertEqual(editor.textView.string, "\t- [x] call back\nnext")
-            editor.textViewDidToggleCheckbox(at: 3)
+            editor.textViewDidToggleCheckbox(at: 8)
+            XCTAssertEqual(editor.textView.string, "- up\n\t- [x] call back\nnext")
+            editor.textViewDidToggleCheckbox(at: 8)
             XCTAssertEqual(editor.textView.string, line)
         }
     }

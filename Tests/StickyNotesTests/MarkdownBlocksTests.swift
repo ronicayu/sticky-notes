@@ -20,7 +20,9 @@ final class MarkdownBlocksTests: XCTestCase {
             case .rule: word = "rule"
             case .tableRow: word = "row"
             case .frontmatter: word = "front"
+            case .rawBlock: word = "raw"
             }
+            if line.kind == .ordered && line.isTask { word += "-task" }
             if line.isListItem { word += " d\(line.depth)" }
             if let parent = line.parent { word += " ^\(parent)" }
             return word
@@ -38,7 +40,7 @@ final class MarkdownBlocksTests: XCTestCase {
             ("1. a\n2) b", ["ordered d0", "ordered d0"]),
             ("- [ ] a\n- [x] b\n- [X] c", ["task d0", "task-x d0", "task-x d0"]),
             ("- [y] a", ["bullet d0"]),
-            ("1. [ ] a", ["ordered d0"]),
+            ("1. [ ] a", ["ordered-task d0"]),
             ("> quote\n> [!note] callout", ["quote", "quote"]),
             ("---\ntext\n---", ["front", "front", "front"]),
             ("a\n\n---\n\nb", ["para", "blank", "rule", "blank", "para"]),
@@ -48,7 +50,7 @@ final class MarkdownBlocksTests: XCTestCase {
             ("```\n- not a list\n# not a heading\n```", ["fence", "code", "code", "fence"]),
             ("~~~\n1. x\n~~~", ["fence", "code", "fence"]),
             ("para\n\n    indented code", ["para", "blank", "code"]),
-            ("\t- tab item", ["bullet d0"]),
+            ("\t- tab item", ["code"]),
             ("![[embed.png]] and [[link]]", ["para"]),
         ]
         for (text, expected) in cases {
@@ -86,9 +88,10 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(describe("- a\n    - b\n  - c"), ["bullet d0", "bullet d1 ^0", "bullet d1 ^0"])
     }
 
-    func testAnIndentedItemWithNoListOpenIsStillAnItem() {
-        XCTAssertEqual(describe("\t- a\n\t- b"), ["bullet d0", "bullet d0"])
-        XCTAssertEqual(describe("text\n\n    - a"), ["para", "blank", "bullet d0"])
+    func testAnItemIndentedByFourColumnsWithNoListOpenIsCode() {
+        XCTAssertEqual(describe("\t- a\n\t- b"), ["code", "code"])
+        XCTAssertEqual(describe("text\n\n    - a"), ["para", "blank", "code"])
+        XCTAssertEqual(describe("text\n    - a"), ["para", "para"])
         XCTAssertEqual(describe("  - a\n  - b"), ["bullet d0", "bullet d0"])
         XCTAssertEqual(describe("para\n\n    plain indented"), ["para", "blank", "code"])
     }
@@ -247,5 +250,37 @@ final class MarkdownBlocksTests: XCTestCase {
         let blocks = MarkdownBlocks(text)
         let range = blocks.chunkRange(around: NSRange(location: (text as NSString).range(of: "item 25").location, length: 1))
         XCTAssertEqual((text as NSString).substring(with: range), "- item 24\n- item 25\n- item 26\n")
+    }
+    // MARK: - Blocks that show their text as written
+
+    func testListMarkersInsideAMathBlockAreNotItems() {
+        XCTAssertEqual(describe("$$\n- a\n\n1. b\n$$\n- c"), ["raw", "raw", "raw", "raw", "raw", "bullet d0"])
+        XCTAssertEqual(describe("$$x$$\n- c"), ["para", "bullet d0"], "a one-line span opens no block")
+    }
+
+    func testListMarkersInsideACommentAreNotItems() {
+        XCTAssertEqual(describe("%%\n- [ ] hidden\n%%\n- shown"), ["raw", "raw", "raw", "bullet d0"])
+        XCTAssertEqual(describe("%% note %%\n- shown"), ["para", "bullet d0"])
+    }
+
+    func testListMarkersInsideAnHTMLBlockAreNotItems() {
+        XCTAssertEqual(describe("<div>\n- a\n- b\n</div>\n\n- c"), ["raw", "raw", "raw", "raw", "blank", "bullet d0"])
+        XCTAssertEqual(describe("<!--\n- a\n\n- b\n-->\n- c"), ["raw", "raw", "raw", "raw", "raw", "bullet d0"])
+        XCTAssertEqual(describe("<pre>\n- a\n\n- b\n</pre>\n- c"), ["raw", "raw", "raw", "raw", "raw", "bullet d0"])
+    }
+
+    func testATagInsideTextIsNotABlockAndASingleTagCannotInterruptAParagraph() {
+        XCTAssertEqual(describe("<b>bold</b> text\n- a"), ["para", "bullet d0"])
+        XCTAssertEqual(describe("text\n<span>\n- a"), ["para", "para", "bullet d0"])
+        XCTAssertEqual(describe("text\n<div>\n- a"), ["para", "raw", "raw"])
+    }
+
+    func testANumberedItemWithABoxIsATaskThatKeepsItsNumber() {
+        let line = MarkdownBlocks("2. [x] done").lines[0]
+        XCTAssertEqual(line.kind, .ordered)
+        XCTAssertTrue(line.isTask)
+        XCTAssertTrue(line.isChecked)
+        XCTAssertEqual(line.number, 2)
+        XCTAssertEqual(MarkdownEditing.checkboxProgress(in: "1. [ ] a\n2. [x] b\n3. c")?.total, 2)
     }
 }

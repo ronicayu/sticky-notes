@@ -434,7 +434,7 @@ final class ListEditingTests: XCTestCase {
     func testShiftTabTakesAnIndentedTopLevelItemOut() {
         assertRows(.backtab, [
             ("  - a|", "- a|"),
-            ("    1. a|", "1. a|"),
+            ("   1. a|", "1. a|"),
         ])
     }
 

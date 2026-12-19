@@ -130,7 +130,7 @@ enum MarkdownStyler {
 
         let blocks = MarkdownBlocks(storage.string, allowsFrontmatter: atStartOfDocument)
         // Front matter is data, not prose: the parser reads a blank page there.
-        let source = blocks.maskingFrontmatter(in: storage.string)
+        let source = blocks.maskingVerbatimBlocks(in: storage.string)
         let document = Document(parsing: source)
         let table = LineOffsetTable(source, blocks: blocks)
         var visitor = StylingVisitor(
@@ -312,16 +312,23 @@ enum MarkdownStyler {
             let gap = CGFloat(max(1, line.contentStart - NSMaxRange(marker))) * spaceWidth
             var advance: CGFloat
             switch line.kind {
-            case .ordered:
-                storage.addAttribute(.font, value: digitsFont, range: marker)
-                advance = width(source.substring(with: marker), in: digitsFont) + gap
-            case .task:
+            case _ where line.isTask:
                 var prefix = source.substring(with: unitText)
                 if let box = line.checkbox {
                     prefix = (prefix as NSString).replacingCharacters(
                         in: NSRange(location: box.location + 1 - marker.location, length: 1), with: " ")
                 }
-                advance = width(prefix, in: font)
+                if line.kind == .ordered {
+                    // The number stays; only the box and the spaces after it are painted over.
+                    storage.addAttribute(.font, value: digitsFont, range: marker)
+                    advance = width(source.substring(with: marker), in: digitsFont)
+                        + width((prefix as NSString).substring(from: marker.length), in: font)
+                } else {
+                    advance = width(prefix, in: font)
+                }
+            case .ordered:
+                storage.addAttribute(.font, value: digitsFont, range: marker)
+                advance = width(source.substring(with: marker), in: digitsFont) + gap
             default:
                 storage.addAttribute(.mdBullet, value: true, range: marker)
                 advance = width("\u{2022}", in: font) + gap
@@ -336,7 +343,11 @@ enum MarkdownStyler {
             let atomic = line.checkbox != nil || line.contentStart == NSMaxRange(marker)
                 ? unitText : NSRange(location: marker.location, length: marker.length + 1)
             storage.addAttribute(.mdAtomic, value: 2, range: atomic)
-            if let box = line.checkbox { applyCheckbox(box, in: line, unit: unitText, to: storage, font: font) }
+            if let box = line.checkbox {
+                let painted = line.kind == .ordered
+                    ? NSRange(location: box.location, length: line.contentStart - box.location) : unitText
+                applyCheckbox(box, in: line, unit: painted, to: storage, font: font)
+            }
         }
     }
 

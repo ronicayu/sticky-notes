@@ -94,7 +94,7 @@ enum MarkdownEditing {
         if let box = line.checkbox {
             replacement = NSRange(location: box.location + 1, length: 1)
             inserted = line.isChecked ? " " : "x"
-        } else if line.kind == .bullet, let marker = line.marker {
+        } else if line.kind == .bullet || line.kind == .ordered, let marker = line.marker {
             replacement = NSRange(location: NSMaxRange(marker), length: 0)
             inserted = " [ ]"
         } else {
@@ -112,7 +112,7 @@ enum MarkdownEditing {
 
     /// Completed and total checkbox counts, or nil when the note has no tasks.
     static func checkboxProgress(in text: String, allowsFrontmatter: Bool = false) -> (done: Int, total: Int)? {
-        let tasks = MarkdownBlocks(text, allowsFrontmatter: allowsFrontmatter).lines.filter { $0.kind == .task }
+        let tasks = MarkdownBlocks(text, allowsFrontmatter: allowsFrontmatter).lines.filter(\.isTask)
         guard !tasks.isEmpty else { return nil }
         return (tasks.filter(\.isChecked).count, tasks.count)
     }
