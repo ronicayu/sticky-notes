@@ -179,6 +179,13 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(blocks.indentUnit(forLine: 6), .tab)
     }
 
+    func testAListWithNoNestedItemTakesTheUnitOfTheFirstListThatHasOne() {
+        let blocks = MarkdownBlocks("- a\n- b\n\ntext\n\n- c\n  - d\n\n- e")
+        XCTAssertEqual(blocks.indentUnit(forLine: 0), .spaces(2))
+        XCTAssertEqual(blocks.indentUnit(forLine: 8), .spaces(2))
+        XCTAssertEqual(MarkdownBlocks("- a\n- b").indentUnit(forLine: 1), .tab)
+    }
+
     // MARK: - Subtrees and runs
 
     func testTheLastLineOfAnItemTakesInItsChildrenAndContinuations() {

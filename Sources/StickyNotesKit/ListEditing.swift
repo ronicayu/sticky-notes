@@ -131,11 +131,35 @@ enum ListEditing {
             line.contentStart >= NSMaxRange(line.range)
         }
 
+        private static let quotedMarker = try? NSRegularExpression(
+            pattern: #"^(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?"#)
+
+        /// The list marker a quote line's text starts with, as a range of the text.
+        private func quoteMarker(of line: MarkdownBlocks.Line) -> NSRange? {
+            guard line.kind == .quote, line.parent == nil, line.contentStart < NSMaxRange(line.range),
+                  let match = Self.quotedMarker?.firstMatch(
+                    in: text as String, range: NSRange(location: line.contentStart, length: NSMaxRange(line.range) - line.contentStart))
+            else { return nil }
+            return match.range
+        }
+
+        func quoteHoldsListMarker(_ line: MarkdownBlocks.Line) -> Bool { quoteMarker(of: line) != nil }
+
         private func continuationOfQuote(_ index: Int) -> Draft? {
             let line = lines[index]
             if selection.length > 0 && selection.location < line.contentStart { return nil }
             if line.contentStart >= NSMaxRange(line.range) { return exit(index) }
-            let prefix = substring(NSRange(location: line.range.location, length: line.contentStart - line.range.location))
+            var prefix = substring(NSRange(location: line.range.location, length: line.contentStart - line.range.location))
+            if let marker = quoteMarker(of: line) {
+                if NSMaxRange(marker) >= NSMaxRange(line.range) { return exit(index) }
+                if selection.location < NSMaxRange(marker) { return nil }
+                var next = substring(marker)
+                if let number = Int(next.prefix(while: \.isNumber)) {
+                    next = String(number + 1) + next.drop(while: \.isNumber)
+                }
+                next = next.replacingOccurrences(of: "[x]", with: "[ ]").replacingOccurrences(of: "[X]", with: "[ ]")
+                prefix += next
+            }
             let insertion = lineBreak + prefix
             return Draft(
                 replacements: [Replacement(range: selection, text: insertion)],
@@ -220,17 +244,22 @@ enum ListEditing {
                 let line = lines[index]
                 if line.isListItem {
                     selected.append(index)
+                } else if line.kind == .code || line.kind == .fence {
+                    continue
                 } else if line.isContinuation, let owner = line.parent, !selected.contains(owner) {
                     selected.append(owner)
                 }
             }
-            guard !selected.isEmpty else { return nil }
             let noChange = Draft(replacements: [], selection: selection, selectionIsFinal: true)
+            if selected.isEmpty {
+                // A list written inside a quote is not an item here, but a tab in it would be text.
+                return span.contains(where: { quoteHoldsListMarker(lines[$0]) }) ? noChange : nil
+            }
 
             var roots: [Int] = []
             var covered = -1
             for index in selected.sorted() where index > covered {
-                if outward && lines[index].depth == 0 { continue }
+                if outward && lines[index].depth == 0 && lines[index].indent.length == 0 { continue }
                 roots.append(index)
                 covered = blocks.lastLine(ofItem: index)
             }
@@ -273,7 +302,9 @@ enum ListEditing {
             return draft
         }
 
-        /// The nearest item above `index` in the same list, which the item would nest under.
+        /// The nearest item above `index` in the same list, which the item would nest under. An
+        /// item that opens a list with another marker (`*` under `-`, or `1.` under `-`) looks
+        /// at the list directly above it, as it is drawn as the same list.
         private func previousItem(before index: Int) -> Int? {
             guard let root = lines[index].treeRoot else { return nil }
             var candidate = index - 1
@@ -281,8 +312,12 @@ enum ListEditing {
                 if lines[candidate].isListItem { return candidate }
                 candidate -= 1
             }
+            candidate = index - 1
+            while candidate >= 0, lines[candidate].isContinuation, lines[candidate].kind == .paragraph { candidate -= 1 }
+            if candidate >= 0, lines[candidate].isListItem, lines[candidate].treeRoot != root { return candidate }
             return nil
         }
+
 
         private func lastChild(of parent: Int, before index: Int) -> Int? {
             var candidate = index - 1
@@ -309,15 +344,29 @@ enum ListEditing {
             guard selection.length == 0 else { return nil }
             let index = blocks.lineIndex(at: selection.location)
             let line = lines[index]
-            if line.isListItem, selection.location == line.contentStart, let marker = line.marker {
-                let removed = NSRange(location: marker.location, length: line.contentStart - marker.location)
-                var draft = Draft(
-                    replacements: [Replacement(range: removed, text: "")],
-                    selection: NSRange(location: marker.location, length: 0))
-                draft.selectionIsFinal = true
-                if line.kind == .ordered, let other = remainingMember(of: line) {
-                    draft.renumber.append(Renumber(line: other.line, inSequence: other.inSequence, start: other.start))
+            if line.isListItem, let marker = line.marker {
+                // The caret has a stop between the hidden indent and the marker. There the key
+                // takes the item out one level, as Shift-Tab does, and never cuts into the indent.
+                if selection.location == marker.location && line.indent.length > 0 {
+                    return shift(outward: true, lines: index...index)
                 }
+                guard selection.location == line.contentStart else { return nil }
+                let removed = NSRange(location: marker.location, length: line.contentStart - marker.location)
+                var replacements = [Replacement(range: removed, text: "")]
+                // Renumbered from the list as it was: once the marker is gone the next number
+                // may no longer read as a list item.
+                if line.kind == .ordered, line.runStart != nil, runInSequence(index) {
+                    let members = segment(of: index)
+                    let begin = line.position == 0 ? line.number : members.first.flatMap { lines[$0].number }
+                    for (offset, member) in members.filter({ $0 != index }).enumerated() {
+                        guard let begin = begin, let other = lines[member].marker, let number = lines[member].number,
+                              number != begin + offset else { continue }
+                        replacements.append(Replacement(
+                            range: NSRange(location: other.location, length: other.length - 1), text: String(begin + offset)))
+                    }
+                }
+                var draft = Draft(replacements: replacements, selection: NSRange(location: marker.location, length: 0))
+                draft.selectionIsFinal = true
                 return draft
             }
             if line.isContinuation, line.parent != nil, line.indent.length > 0,
@@ -335,7 +384,30 @@ enum ListEditing {
         // MARK: Numbering
 
         private func numbers(inRunOf index: Int) -> [Int] {
-            blocks.run(containing: index).compactMap { lines[$0].number }
+            segment(of: index).compactMap { lines[$0].number }
+        }
+
+        private func segment(of index: Int) -> [Int] {
+            Self.segment(of: index, in: blocks)
+        }
+
+        /// The members of the list `index` is in, up to where a blank line is followed by a
+        /// number that starts over: CommonMark reads that as one list, the author wrote two.
+        static func segment(of index: Int, in blocks: MarkdownBlocks) -> [Int] {
+            let members = blocks.run(containing: index)
+            var parts: [[Int]] = []
+            for member in members {
+                if let previous = parts.last?.last, let before = blocks.lines[previous].number,
+                   let number = blocks.lines[member].number, number <= before,
+                   blocks.lines[(previous + 1)..<member].contains(where: { $0.isBlank }) {
+                    parts.append([member])
+                } else if parts.isEmpty {
+                    parts.append([member])
+                } else {
+                    parts[parts.count - 1].append(member)
+                }
+            }
+            return parts.first(where: { $0.contains(index) }) ?? members
         }
 
         /// True when the numbers of the list run n, n+1, n+2...
@@ -356,7 +428,7 @@ enum ListEditing {
             of line: MarkdownBlocks.Line, excluding moved: Set<Int> = []
         ) -> (line: Int, inSequence: Bool, start: Int?)? {
             guard let start = line.runStart else { return nil }
-            let members = blocks.run(containing: start)
+            let members = segment(of: start)
             guard let other = members.first(where: { lines[$0].range.location != line.range.location && !moved.contains($0) }) else {
                 return nil
             }
@@ -420,7 +492,7 @@ enum ListEditing {
                 let index = request.line
                 guard index >= 0, index < blocks.lines.count, blocks.lines[index].kind == .ordered,
                       let start = blocks.lines[index].runStart, seen.insert(start).inserted else { continue }
-                let members = blocks.run(containing: index)
+                let members = Session.segment(of: index, in: blocks)
                 guard let firstMember = members.first, let firstNumber = blocks.lines[firstMember].number else { continue }
                 let begin = request.start ?? (draft.moved.contains(firstMember) ? 1 : firstNumber)
                 for (offset, member) in members.enumerated() {

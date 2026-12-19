@@ -210,7 +210,7 @@ final class ListEditingTests: XCTestCase {
     }
 
     func testTabOnTheFirstItemOfASecondListDoesNotJoinTheFirst() {
-        assertRows(.tab, [("- a\n\ntext\n\n- b|", "- a\n\ntext\n\n- b|"), ("- a\n1. b|", "- a\n1. b|")])
+        assertRows(.tab, [("- a\n\ntext\n\n- b|", "- a\n\ntext\n\n- b|"), ("- a\n\n1. b|", "- a\n\n1. b|")])
     }
 
     func testTabMovesTheItemsNestedInIt() {
@@ -266,7 +266,7 @@ final class ListEditingTests: XCTestCase {
     }
 
     func testShiftTabOnATopLevelItemChangesNothingAndIsStillHandled() {
-        assertRows(.backtab, [("- a|", "- a|"), (" - a|", " - a|"), ("plain|", nil), ("# h|", nil)])
+        assertRows(.backtab, [("- a|", "- a|"), ("plain|", nil), ("# h|", nil)])
     }
 
     func testShiftTabTakesTheNestedItemsAlong() {
@@ -386,5 +386,84 @@ final class ListEditingTests: XCTestCase {
         let change = edit?.change(from: text)
         XCTAssertEqual(change?.range.length, 0, "the first item of a list has nothing to nest under")
         XCTAssertEqual(edit?.text, text)
+    }
+
+    // MARK: - Review fixes
+
+    func testBackspaceBetweenTheIndentAndTheMarkerTakesTheItemOutOneLevel() {
+        assertRows(.backspace, [
+            ("- a\n    |- b", "- a\n|- b"),
+            ("- a\n  |- b", "- a\n|- b"),
+            ("- a\n\t|- b", "- a\n|- b"),
+            ("- a\n\t\t|- b", "- a\n\t|- b"),
+            ("- a\n  - b\n    |- c\n    - d", "- a\n  - b\n  |- c\n    - d"),
+            ("  |- a", "|- a"),
+            ("- a\n|- b", nil),
+        ])
+    }
+
+    func testBackspaceOnTheFirstOrderedItemRenumbersTheRestOfTheList() {
+        assertRows(.backspace, [
+            ("1. |a\n2. b\n3. c", "|a\n1. b\n2. c"),
+            ("1. a\n2. |b\n3. c", "1. a\n|b\n2. c"),
+            ("1. |a\n1. b\n1. c", "|a\n1. b\n1. c"),
+            ("1. |a\n2. b\n\nplain\n\n1. x\n2. y", "|a\n1. b\n\nplain\n\n1. x\n2. y"),
+        ])
+    }
+
+    func testTabAndShiftTabLeaveCodeAndFenceLinesToTheTextView() {
+        let rows: [(String, String?)] = [
+            ("- a\n- b\n  ```\n  co|de\n  ```", nil),
+            ("- a\n  ```\n  co|de\n  ```", nil),
+            ("- a\n  ```|\n  code\n  ```", nil),
+            ("```\nco|de\n```", nil),
+        ]
+        assertRows(.tab, rows)
+        assertRows(.backtab, rows)
+    }
+
+    func testTabNestsAnItemUnderTheItemAboveWhateverItsMarker() {
+        assertRows(.tab, [
+            ("- a\n* b|", "- a\n\t* b|"),
+            ("1. a\n- b|", "1. a\n\t- b|"),
+            ("- a\n1. b|", "- a\n\t1. b|"),
+            ("- a\n\n* b|", "- a\n\n* b|"),
+        ])
+    }
+
+    func testShiftTabTakesAnIndentedTopLevelItemOut() {
+        assertRows(.backtab, [
+            ("  - a|", "- a|"),
+            ("    1. a|", "1. a|"),
+        ])
+    }
+
+    func testAListInsideAQuoteKeepsItsQuotePrefixAndNeverTakesATab() {
+        assertRows(.newline, [
+            ("> - a|", "> - a\n> - |"),
+            ("> 1. a|", "> 1. a\n> 2. |"),
+            ("> - [x] a|", "> - [x] a\n> - [ ] |"),
+            ("> a|", "> a\n> |"),
+            ("> - |", "\n|"),
+        ])
+        for key in [ListEditing.Key.tab, .backtab] {
+            XCTAssertEqual(press(key, "> - a|"), "> - a|")
+            XCTAssertNil(press(key, "> plain|"))
+        }
+    }
+
+    func testAListThatStartsOverAfterABlankLineIsNumberedOnItsOwn() {
+        assertRows(.newline, [
+            ("1. a\n2. b|\n3. c\n\n1. x\n2. y", "1. a\n2. b\n3. |\n4. c\n\n1. x\n2. y"),
+            ("1. a\n2. b\n\n3. c|", "1. a\n2. b\n\n3. c\n4. |"),
+        ])
+    }
+
+    func testANewListNestsWithTheUnitTheNoteAlreadyUses() {
+        assertRows(.tab, [
+            ("- a\n  - b\n\ntext\n\n- c\n- d|", "- a\n  - b\n\ntext\n\n- c\n  - d|"),
+            ("- a\n  - b\n\ntext\n\n- c\n\t- d\n\t- e|", "- a\n  - b\n\ntext\n\n- c\n\t- d\n\t\t- e|"),
+            ("- c\n- d|", "- c\n\t- d|"),
+        ])
     }
 }

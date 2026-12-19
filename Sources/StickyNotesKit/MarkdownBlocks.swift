@@ -119,11 +119,13 @@ struct MarkdownBlocks {
     }
 
     /// The text that makes one level of nesting in the list `line` belongs to: what
-    /// the first nested item of that list is indented with, or a tab for a list
-    /// with no nested item yet.
+    /// the first nested item of that list is indented with. A list with no nested item
+    /// yet takes the unit of the first list in the note that has one, and a note with
+    /// none uses a tab.
     func indentUnit(forLine line: Int) -> IndentUnit {
         guard let root = lines[line].treeRoot else { return .tab }
-        return unitByRoot[root] ?? .tab
+        if let own = unitByRoot[root] { return own }
+        return unitByRoot.min(by: { $0.key < $1.key })?.value ?? .tab
     }
 
     /// The last line that belongs to the item at `line`: its continuation lines and
