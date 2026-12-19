@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fetch the pinned Sparkle SDK (sign_update lives in it) and print its folder.
 set -euo pipefail
-VERSION=2.10.1
-SHA256=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+VERSION=2.11.0
+SHA256=34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e
 dir="${1:-${RUNNER_TEMP:-/tmp}/sparkle-sdk}"
 mkdir -p "$dir"
 archive="$dir/Sparkle-$VERSION.tar.xz"
