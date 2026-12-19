@@ -226,8 +226,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         clock: AppClock = SystemClock(),
         scheduler: Scheduler = MainScheduler(),
         nonActivatingPanel: Bool = false,
+        screens: @escaping () -> [NSRect] = { NSScreen.screens.map(\.visibleFrame) },
         onClosed: @escaping (UUID) -> Void
     ) {
+        self.visibleScreenFrames = screens
         // Every caller hands over a note as just saved or as last read, so
         // the file watcher's echo of it is not an outside edit.
         let document = NoteDocument(note: note, repository: store, scheduler: scheduler, clock: clock)
@@ -257,7 +259,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             ? NoteWindowController.collapsedHeight
             : max(CGFloat(layout.height), NoteWindowController.minimumExpandedHeight)
         let rawFrame = NSRect(x: layout.x, y: layout.y, width: layout.width, height: displayHeight)
-        let frame = NoteWindow.clampToVisibleScreen(rawFrame)
+        let frame = NoteWindow.fit(rawFrame, into: screens())
         let isOffScreen = frame.origin != rawFrame.origin || frame.size != rawFrame.size
         if isOffScreen && hadLayout {
             // The frame the person left is on a screen that is not here now. It
