@@ -78,6 +78,27 @@ import XCTest
         }
     }
 
+    func testShowMarkdownSourceIsCheckableInBothMenusAndUsesOptionCommandU() throws {
+        defer { MarkdownStyler.showsSource = false }
+        let view = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.submenu?.title == "View" }?.submenu)
+        let viewItem = try item(titled: "Show Markdown Source", in: view)
+        XCTAssertEqual(viewItem.keyEquivalent, "u")
+        XCTAssertEqual(viewItem.keyEquivalentModifierMask, [.command, .option])
+        let statusItem = try XCTUnwrap(menuBar.statusSourceItem)
+        let statusMenu = try XCTUnwrap(menuBar.statusMenu)
+
+        menuBar.menuWillOpen(statusMenu)
+        view.update()
+        XCTAssertEqual(statusItem.state, .off)
+        XCTAssertEqual(viewItem.state, .off)
+
+        desk.toggleMarkdownSource()
+        menuBar.menuWillOpen(statusMenu)
+        view.update()
+        XCTAssertEqual(statusItem.state, .on)
+        XCTAssertEqual(viewItem.state, .on)
+    }
+
     func testABundleWithoutAnUpdateFeedHasNoUpdateItem() throws {
         let menu = try XCTUnwrap(menuBar.statusMenu)
 
@@ -90,7 +111,9 @@ import XCTest
 
         // No window is key here, so the menu has nothing to act on.
         note.update()
-        XCTAssertTrue(note.items.filter { !$0.isSeparatorItem }.allSatisfy { !$0.isEnabled })
+        let noteItems = note.items.filter { !$0.isSeparatorItem && $0.title != "Actions…" }
+        XCTAssertTrue(noteItems.allSatisfy { !$0.isEnabled })
+        XCTAssertEqual(note.items.first { $0.title == "Actions…" }?.isEnabled, true, "the palette also has app commands")
     }
 
     /// A shortcut used twice in the main menu would only ever run the first, and
@@ -112,8 +135,70 @@ import XCTest
             XCTAssertFalse(chords.contains(chord(probe)), "a menu item uses the global chord \(chord(probe))")
         }
 
-        let editor = ["b", "i", "e", "\r"].map { "\($0)+\(NSEvent.ModifierFlags.command.rawValue)" }
+        let editor = EditorShortcuts.all.map(\.chord)
+        XCTAssertEqual(Set(editor).count, editor.count, "the note editor answers a chord twice")
         XCTAssertTrue(Set(chords).isDisjoint(with: editor), "a menu item takes a chord the note editor answers")
+        for name in globals {
+            let probe = NSMenuItem()
+            probe.setShortcut(for: name)
+            XCTAssertFalse(editor.contains(chord(probe)), "the note editor answers the global chord \(chord(probe))")
+        }
+        // Command-K is the app-wide action palette's.
+        let palette = "k+\(NSEvent.ModifierFlags.command.rawValue)"
+        XCTAssertFalse(editor.contains(palette), "the note editor took Command-K")
+    }
+
+    func testTheNotesMenuHasFloatAllDeskAllAndTheTwoSwitches() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        for title in ["Float All Notes", "Put All Notes on Desk", "Show Over Full-Screen Apps", "Hide Notes While Screen Sharing"] {
+            let found = try item(titled: title, in: menu)
+            XCTAssertTrue(found.target === desk, title)
+            XCTAssertNotNil(found.action, title)
+        }
+    }
+
+    func testTheSwitchItemsShowTheSettingsAndFlipThemLive() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        let fullScreen = try item(titled: "Show Over Full-Screen Apps", in: menu)
+        let sharing = try item(titled: "Hide Notes While Screen Sharing", in: menu)
+
+        menuBar.menuWillOpen(menu)
+        XCTAssertEqual(fullScreen.state, .on, "on by default")
+        XCTAssertEqual(sharing.state, .off, "off by default")
+        menuBar.menuDidClose(menu)
+
+        var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: clock.now())
+        note.content = "x"
+        store.save(note)
+        desk.presentWindow(for: note, activate: false)
+        let window = try XCTUnwrap(desk.windowControllers[note.id]?.window)
+
+        for item in [fullScreen, sharing] {
+            NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+        menuBar.menuWillOpen(menu)
+        XCTAssertEqual(fullScreen.state, .off)
+        XCTAssertEqual(sharing.state, .on)
+        menuBar.menuDidClose(menu)
+        XCTAssertFalse(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertEqual(window.sharingType, NSWindow.SharingType.none)
+    }
+
+    func testFloatAllAndDeskAllFromTheMenuMoveEveryNote() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: clock.now())
+        note.content = "x"
+        store.save(note)
+        desk.presentWindow(for: note, activate: false)
+        let controller = try XCTUnwrap(desk.windowControllers[note.id])
+
+        let deskAll = try item(titled: "Put All Notes on Desk", in: menu)
+        NSApp.sendAction(try XCTUnwrap(deskAll.action), to: deskAll.target, from: deskAll)
+        XCTAssertEqual(controller.floatLevel, .desktop)
+
+        let floatAll = try item(titled: "Float All Notes", in: menu)
+        NSApp.sendAction(try XCTUnwrap(floatAll.action), to: floatAll.target, from: floatAll)
+        XCTAssertEqual(controller.floatLevel, .floating)
     }
 
     func testTheStatusMenuHasTheCaptureAndManagementRows() throws {

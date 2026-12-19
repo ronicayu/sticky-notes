@@ -1,15 +1,25 @@
 import AppKit
 
-final class NoteWindow: NSWindow {
+final class NoteWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    /// Smallest height of an expanded note: the bar plus about three lines of
-    /// body text. It must be clearly taller than a collapsed bar, so a small
-    /// open note is never mistaken for a collapsed one.
-    static let minimumExpandedHeight: CGFloat = 80
-    /// Smallest width of any note window.
-    static let minimumWidth: CGFloat = 120
+    /// Smallest width of any note window: the four chrome buttons and at least 62 pt
+    /// of bar to drag by.
+    static let minimumWidth: CGFloat = 160
+
+    /// Called when something orders the window in, whoever it is.
+    var onOrderFront: (() -> Void)?
+
+    override func orderFront(_ sender: Any?) {
+        onOrderFront?()
+        super.orderFront(sender)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        onOrderFront?()
+        super.makeKeyAndOrderFront(sender)
+    }
 
     /// Don't let AppKit auto-fit the window when the display configuration
     /// changes (e.g. an external monitor is plugged in). The default
@@ -64,21 +74,67 @@ final class NoteWindow: NSWindow {
 
     /// How a note joins Spaces and full-screen apps. A floating note follows you
     /// to every Space and shows over a full-screen app, as the quick switcher does.
-    /// A desktop note belongs to the desk it is on, so it does neither.
-    static func collectionBehavior(for level: NoteFloatLevel) -> NSWindow.CollectionBehavior {
+    /// A desktop note belongs to the desk it is on, so it does neither. With
+    /// `overFullScreen` off, a floating note still follows you across Spaces but
+    /// stays out of full-screen apps.
+    static func collectionBehavior(for level: NoteFloatLevel, overFullScreen: Bool = true) -> NSWindow.CollectionBehavior {
         switch level {
-        case .floating: return [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        case .floating:
+            var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary]
+            if overFullScreen { behavior.insert(.fullScreenAuxiliary) }
+            return behavior
         case .desktop: return [.stationary]
         }
     }
 
-    init(contentRect: NSRect) {
+    /// A desktop note sits above the wallpaper and its icons, below every window.
+    static func windowLevel(for level: NoteFloatLevel) -> NSWindow.Level {
+        switch level {
+        case .floating: return .floating
+        case .desktop: return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        }
+    }
+
+    /// What the window was last asked to share as. Reading `sharingType` back is
+    /// no proof of it: a session without a live screen reports `.none` for every
+    /// write.
+    private(set) var requestedSharingType: NSWindow.SharingType = .readOnly
+
+    /// Put the window where a float level and its placement options say it belongs.
+    func place(level: NoteFloatLevel, _ placement: WindowPlacement) {
+        let raised = placement.raisedWhileKey && level == .desktop
+        self.level = NoteWindow.windowLevel(for: raised ? .floating : level)
+        collectionBehavior = NoteWindow.collectionBehavior(for: level, overFullScreen: placement.overFullScreen)
+        requestedSharingType = placement.hiddenFromScreenSharing ? .none : .readOnly
+        sharingType = requestedSharingType
+    }
+
+    static let translucentAlpha: CGFloat = 0.75
+
+    /// How see-through a translucent note is: opaque while the pointer or the
+    /// keyboard is on it, and always under Reduce Transparency.
+    static func translucencyAlpha(translucent: Bool, engaged: Bool) -> CGFloat {
+        translucent && !engaged && Appearance.allowsFadedNotes ? translucentAlpha : 1
+    }
+
+    /// A panel that does not activate the app lets a note take typing without
+    /// pulling the app you were in to the background. Whether IME, Services and
+    /// the find bar keep working there is not settled, so it is a prototype that
+    /// `Settings.nonActivatingNotePanels` turns on, and nothing ships with it on.
+    init(contentRect: NSRect, nonActivating: Bool = false) {
+        var mask: NSWindow.StyleMask = [.borderless, .resizable]
+        if nonActivating { mask.insert(.nonactivatingPanel) }
         super.init(
             contentRect: contentRect,
-            styleMask: [.borderless, .resizable],
+            styleMask: mask,
             backing: .buffered,
             defer: false
         )
+        // A panel hides when the app is not active and floats by default; a note
+        // does neither on its own.
+        hidesOnDeactivate = false
+        isFloatingPanel = false
+        becomesKeyOnlyIfNeeded = false
         isMovableByWindowBackground = false
         level = .floating
         collectionBehavior = NoteWindow.collectionBehavior(for: .floating)

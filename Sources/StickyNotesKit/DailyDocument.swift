@@ -68,7 +68,7 @@ final class DailyFile: NoteRepository {
             let present = FileManager.default.fileExists(atPath: url.path) || Self.hasICloudPlaceholder(for: url)
             return present ? .unreadable : .missing
         }
-        guard let body = String(data: data, encoding: .utf8) else { return .unreadable }
+        guard let body = UTF8Text.decode(data) else { return .unreadable }
         return .file(data, body)
     }
 
@@ -81,6 +81,7 @@ final class DailyFile: NoteRepository {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true
             )
+            var keepsMark = false
             switch read(url) {
             case .unreadable:
                 return .failed(SaveError.unreadableOnDisk)
@@ -91,15 +92,22 @@ final class DailyFile: NoteRepository {
                 if current != expected {
                     return .conflict(onDisk: self.note(body: body), fingerprint: current)
                 }
+                keepsMark = data.starts(with: NoteStore.byteOrderMarkBytes)
             case .missing:
                 // Never written, or deleted since: either way the person's text
                 // goes to a new file.
                 break
             }
-            return .saved(try write(Data(note.content.utf8), to: url))
+            return .saved(try write(Self.encoded(note.content, keepingMark: keepsMark), to: url))
         } catch {
             return .failed(error)
         }
+    }
+
+    /// The text as the file holds it: the body is shown without a byte-order mark, so a file
+    /// that began with one gets it back.
+    static func encoded(_ body: String, keepingMark: Bool) -> Data {
+        Data((keepingMark ? NoteStore.byteOrderMarkBytes : []) + Array(body.utf8))
     }
 
     private func write(_ data: Data, to url: URL, asMerge: Bool = false) throws -> Fingerprint {
@@ -111,7 +119,8 @@ final class DailyFile: NoteRepository {
     ) throws -> Fingerprint {
         try data.write(to: url, options: .atomic)
         OwnWriteLog.shared.record(url)
-        let body = String(decoding: data, as: UTF8.self)
+        let hasMark = data.starts(with: NoteStore.byteOrderMarkBytes)
+        let body = String(decoding: hasMark ? data.dropFirst(NoteStore.byteOrderMarkBytes.count) : data[...], as: UTF8.self)
         lineage.record(body: body, at: date, merged: asMerge, bytes: Fingerprint(of: data), for: NoteStore.lineageKey(url))
         return Fingerprint(of: data)
     }
@@ -129,7 +138,9 @@ final class DailyFile: NoteRepository {
         dataless: DatalessGuard = DatalessGuard(), lineage: WriteLineage = .shared
     ) -> Fingerprint? {
         guard case let .bytes(data) = dataless.read(url), Fingerprint(of: data) == expected else { return nil }
-        return try? writeRecording(Data(body.utf8), to: url, at: date, asMerge: asMerge, lineage: lineage)
+        return try? writeRecording(
+            encoded(body, keepingMark: data.starts(with: NoteStore.byteOrderMarkBytes)), to: url, at: date, asMerge: asMerge,
+            lineage: lineage)
     }
 
     func isEarlierOwnBody(_ body: String, ofNote id: UUID) -> Bool {
@@ -259,7 +270,8 @@ final class DailyFile: NoteRepository {
             mergeLanded = false
             return .unchanged
         }
-        guard (try? write(Data(merged.content.utf8), to: url, asMerge: true)) != nil else {
+        guard (try? write(Self.encoded(merged.content, keepingMark: data.starts(with: NoteStore.byteOrderMarkBytes)),
+                          to: url, asMerge: true)) != nil else {
             mergeLanded = false
             return .couldNotWrite
         }

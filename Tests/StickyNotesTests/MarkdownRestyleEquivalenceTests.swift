@@ -30,24 +30,36 @@ import XCTest
         "***both*** here", "some ~~struck~~ text", "inline `code` and ``two`` ticks", "see [a link](https://example.com/a)",
         "a [[Wiki Note]] link", "bare https://example.org/path/x link", "party 🎉 time with café", "[ref]: https://example.com",
         "![img](a.png)", "| a | b |\n|---|---|\n| 1 | 2 |", "---", "[[x]](y)", "**[nested](u)** and `[[w]]`",
-        "- [ ] **bold task** [[Note]]", "**粗体**与*斜体*和`代码`", "# 标题 二", "- [ ] 买菜，做饭", "全角：＊＊粗＊＊ ｜ ［［链接］］",
-        "[链接](https://例子.cn/路径) 和 ~~删除~~", "- 项目一\n- 项目二 **加粗**", "Setext\n=====", "[ref] and [other][ref]", "tab\there", "line one\nline two\nline three"
+        "- [ ] **bold task** [[Note]]", "- a\n  - nested **b**\n    - deeper `c`", "1. one\n2. two\n\t1. sub *x*",
+        "* [ ] star task\n\t* [x] sub task", "- item\n  wrapped *line*\n- next", "+ plus\n+ plus *two*", "3) paren\n4) paren", "**粗体**与*斜体*和`代码`", "# 标题 二", "- [ ] 买菜，做饭", "全角：＊＊粗＊＊ ｜ ［［链接］］",
+        "[链接](https://例子.cn/路径) 和 ~~删除~~", "- 项目一\n- 项目二 **加粗**", "Setext\n=====", "[ref] and [other][ref]", "tab\there", "line one\nline two\nline three",
+        "> quote **bold** text\n> second line", "> [!note] Title here\n> body *text*", "> > nested quote\n> back", "> - a\n> - b",
+        "#### Fourth", "###### Sixth *x*", "***", "___", "- - -", "- [x] done **task**", "1. [ ] numbered task\n2. [x] done one",
+        "```swift\nlet x = 1\n```", "| h1 | h2 |\n| :-- | --: |\n| **a** | `b` |", "a line\n> quoted right after",
+        "text then\n---", "$$\nx = y_1\n$$", "%% hidden **note** %%", "中文段落，没有空格的一行很长的文字。\n第二行 **加粗**"
     ]
 
     /// Blocks whose reading depends on other paragraphs. Rare in the notes, so
     /// most edits still take the fast path.
     private static let contextBlocks = [
         "```\nfenced **text**\n\nacross a gap\n```", "~~~\ntilde\n~~~", "<!-- comment\n\nstill comment -->",
-        "<pre>\nraw\n\nraw</pre>", "- item\n\n    continued **here**", "    indented code", "  - nested later",
-        "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>"
+        "<pre>\nraw\n\nraw</pre>", "---\ntitle: **x**\ntags:\n  - a\n# not a heading\n---", "- item\n\n    continued **here**", "    indented code", "  - nested later",
+        "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>",
+        "- a\n  ```\n  code **x**\n  ```\n- b", "- a\n  ```\n  - not an item\n\n  still code\n- b", "1. a\n   ```\n   x\n   ```\n2. b",
+        "      - deep **x**\n\n    text *y*", "a | b\n- c", "a | b\n---|---\nc | d\n- e", "a | b\n- | -\nc", "- a\n  1986. That year",
+        "$$\n- not item\n\n**not bold**\n$$\n- item", "%%\n- [ ] hidden\n\nstill hidden\n%%", "<div>\n- not item\n</div>\n\n- item",
+        "<!--\n# not heading\n\n- x\n-->", "```\n> not a quote\n\n# not heading\n```", "> [!tip]\n> ```\n> code\n> ```",
+        "    - four spaces\n    - again", "text\n    - lazy continuation", "- a\n\n  $$\n  - x\n  $$\n- b"
     ]
 
     private static let pieces = [
-        "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ",
-        "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
+        "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ", "#### ", "> [!note] ", "1. [ ] ", "---", "\n> ",
+        "\n\t", "\n  ", "\n    ", "    ", "  ", "|", " | ", "-|-", "2. ", "\n  - ", "\r\n", "- a\n  - b", "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
     ]
 
-    private static let rareEditPieces = ["```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}"]
+    private static let rareEditPieces = [
+        "```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}", "  ```\n", "\n  ```", "a | b\n", "---|---\n", "$$\n", "$$", "%%\n", "%%", "<div>\n", "-->", "</div>"
+    ]
 
     private func makeNote(_ random: inout Random) -> String {
         let count = 3 + random.below(12)
@@ -68,7 +80,13 @@ import XCTest
         func boundary(_ raw: Int) -> Int {
             raw >= ns.length ? ns.length : ns.rangeOfComposedCharacterSequence(at: raw).location
         }
-        let location = boundary(random.below(ns.length + 1))
+        var location = boundary(random.below(ns.length + 1))
+        // Edits at the start of a line change what kind of line it is, which is where the
+        // block model and the Markdown parser could part ways.
+        if random.chance(30) {
+            let line = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+            location = line.location
+        }
         var end = location
         if random.chance(40) {
             for _ in 0..<(1 + random.below(6)) where end < ns.length {
@@ -101,6 +119,10 @@ import XCTest
                 let same: Bool
                 if let scopeA = valueA as? MarkerScope, let scopeB = valueB as? MarkerScope {
                     same = NSEqualRanges(scopeA.range, scopeB.range)
+                } else if let fontA = valueA as? NSFont, let fontB = valueB as? NSFont {
+                    // Two fonts made the same way can differ as objects for a text with Chinese in it.
+                    same = fontA.fontName == fontB.fontName && fontA.pointSize == fontB.pointSize
+                        && fontA.fontDescriptor.symbolicTraits == fontB.fontDescriptor.symbolicTraits
                 } else if let valueA = valueA, let valueB = valueB {
                     same = (valueA as AnyObject).isEqual(valueB)
                 } else {
@@ -131,49 +153,82 @@ import XCTest
         return storage
     }
 
+    /// 200 notes in the suite; `STICKY_EQUIV_NOTES` raises it for a long local run.
+    private static let randomNotes = Int(ProcessInfo.processInfo.environment["STICKY_EQUIV_NOTES"] ?? "") ?? 200
+
     // MARK: - The property
+
+    /// The first difference between restyling in pieces and restyling whole over the twelve
+    /// edits of one generated note, or nil.
+    private func difference(inNote noteIndex: Int, restyler: MarkdownRestyler, edits: inout Int) -> String? {
+        let seed = UInt64(0x5EED_0000 + noteIndex)
+        var random = Random(state: seed)
+        let initial = makeNote(&random)
+        let storage = NSTextStorage(string: initial)
+        restyler.restyleAll(storage)
+        var history: [String] = []
+
+        for step in 0..<12 {
+            let edit = makeEdit(in: storage.string, &random)
+            storage.replaceCharacters(in: edit.range, with: edit.replacement)
+            let newLength = (edit.replacement as NSString).length
+            restyler.restyle(
+                storage,
+                edited: NSRange(location: edit.range.location, length: newLength),
+                changeInLength: newLength - edit.range.length
+            )
+            edits += 1
+            history.append("replace \(edit.range) with \(edit.replacement.debugDescription)")
+
+            let selection = NSRange(
+                location: random.below(storage.length + 1), length: random.chance(20) ? random.below(6) : 0)
+            let clamped = NSIntersectionRange(selection, NSRange(location: 0, length: storage.length))
+            let place = clamped.length == 0 && selection.length > 0 ? NSRange(location: selection.location, length: 0) : clamped
+            MarkdownStyler.updateMarkerVisibility(in: storage, selection: place)
+            let expected = fullyStyled(storage.string, selection: place)
+            if let difference = firstDifference(storage, expected) {
+                return "note \(noteIndex) (seed \(seed)) step \(step): \(difference)\n"
+                    + "started as: \(initial.debugDescription)\n"
+                    + "history: \(history.joined(separator: "\n         "))"
+            }
+        }
+        return nil
+    }
 
     func testIncrementalRestylingEqualsFullRestylingOverRandomEdits() {
         let restyler = MarkdownRestyler()
         var edits = 0
-        for noteIndex in 0..<200 {
-            let seed = UInt64(0x5EED_0000 + noteIndex)
-            var random = Random(state: seed)
-            let initial = makeNote(&random)
-            let storage = NSTextStorage(string: initial)
-            restyler.restyleAll(storage)
-            var history: [String] = []
-
-            for step in 0..<12 {
-                let edit = makeEdit(in: storage.string, &random)
-                storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                let newLength = (edit.replacement as NSString).length
-                restyler.restyle(
-                    storage,
-                    edited: NSRange(location: edit.range.location, length: newLength),
-                    changeInLength: newLength - edit.range.length
-                )
-                edits += 1
-                history.append("replace \(edit.range) with \(edit.replacement.debugDescription)")
-
-                let selection = NSRange(
-                    location: random.below(storage.length + 1), length: random.chance(20) ? random.below(6) : 0)
-                let clamped = NSIntersectionRange(selection, NSRange(location: 0, length: storage.length))
-                let place = clamped.length == 0 && selection.length > 0 ? NSRange(location: selection.location, length: 0) : clamped
-                MarkdownStyler.updateMarkerVisibility(in: storage, selection: place)
-                let expected = fullyStyled(storage.string, selection: place)
-                if let difference = firstDifference(storage, expected) {
-                    XCTFail("note \(noteIndex) (seed \(seed)) step \(step): \(difference)\n"
-                            + "started as: \(initial.debugDescription)\n"
-                            + "history: \(history.joined(separator: "\n         "))")
-                    return
-                }
+        let collecting = ProcessInfo.processInfo.environment["STICKY_EQUIV_COLLECT"] == "1"
+        var failing: [Int] = []
+        for noteIndex in 0..<Self.randomNotes {
+            if let message = difference(inNote: noteIndex, restyler: restyler, edits: &edits) {
+                if collecting { failing.append(noteIndex); continue }
+                XCTFail(message)
+                return
             }
         }
+        if collecting { print("EQUIV failing notes:", failing) }
         XCTAssertGreaterThan(restyler.incrementalCount, edits * 6 / 10,
                              "most edits should take the fast path, or this test proves nothing")
-        XCTAssertGreaterThan(restyler.fullCount, 200, "the notes with fences or indented blocks must fall back")
+        XCTAssertGreaterThan(restyler.fullCount, 200, "the notes with fences, front matter or html must fall back")
     }
+
+    /// Notes from the long random run that were once styled differently in pieces than whole:
+    /// a fence closed by the end of its list item, an item indented four columns, a table
+    /// header followed by a dash, and a list closed by a line indented four columns. The run
+    /// of the suite is 200 notes, so these are named here.
+    func testNotesThatTheBlockModelAndTheParserOnceReadDifferently() {
+        let restyler = MarkdownRestyler()
+        var edits = 0
+        for noteIndex in Self.formerlyDifferentNotes {
+            if let message = difference(inNote: noteIndex, restyler: restyler, edits: &edits) {
+                XCTFail(message)
+                return
+            }
+        }
+    }
+
+    private static let formerlyDifferentNotes: [Int] = [200, 439, 460, 797, 906, 1324, 1331, 1363, 1522, 1604, 1745, 1806]
 
     // MARK: - What must fall back
 
@@ -209,9 +264,31 @@ import XCTest
         assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 0), with: "```\n", expectFull: true)
     }
 
-    func testTypingBeforeAListContinuationRestylesTheContinuation() {
+    func testTurningAListItemIntoAParagraphRestylesTheLinesThatWereInIt() {
         let text = "- item\n\n  continued **here**\n\n  and *here*\n\nlast paragraph"
         assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 2), with: "", expectFull: true)
+    }
+
+    func testAddingAMarkerInFrontOfParagraphsMakesThemItemsOfOneList() {
+        let text = "item\n\n  continued **here**\n\n  and *here*\n\nlast paragraph"
+        assertEquivalentAfter(start: text, replacing: NSRange(location: 0, length: 0), with: "- ", expectFull: true)
+    }
+
+    func testRemovingTheClosingLineOfTheFrontMatterRestylesWhatItCovered() {
+        let tail = (0..<12).map { "para \($0) **bold** and *it*" }.joined(separator: "\n\n")
+        let text = "---\ntitle: **x**\n# note\n---\n\n" + tail
+        assertEquivalentAfter(start: text, replacing: range(of: "\n---\n\n", in: text), with: "\n", expectFull: false)
+    }
+
+    func testClosingTheFrontMatterLaterReachesTheLinesBetween() {
+        let tail = (0..<12).map { "- **bold** item \($0)" }.joined(separator: "\n\n")
+        let text = "---\ntitle: x\n" + tail + "\n\n---\n\nend"
+        assertEquivalentAfter(start: text, replacing: range(of: "title: x\n", in: text), with: "title: x\n---\n", expectFull: true)
+    }
+
+    func testRemovingAFenceMarkerMovesTheOnesAfterIt() {
+        let text = "a\n\n```\none **x**\n```\n\nmid **y**\n\n```\ntwo **z**\n```\n\nend **w**"
+        assertEquivalentAfter(start: text, replacing: range(of: "```\none", in: text), with: "``\none", expectFull: true)
     }
 
     func testAnHtmlCommentSpanningAGapFallsBack() {

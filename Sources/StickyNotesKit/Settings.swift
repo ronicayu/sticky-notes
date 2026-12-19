@@ -29,6 +29,10 @@ final class Settings {
         static let dailyTemplatePath = "dailyTemplatePath"
         static let hiddenLabels = "hiddenLabels"
         static let bodyFontSize = "bodyFontSize"
+        static let showMarkdownSource = "showMarkdownSource"
+        static let showOverFullScreenApps = "showOverFullScreenApps"
+        static let hideWhileScreenSharing = "hideWhileScreenSharing"
+        static let nonActivatingNotePanels = "nonActivatingNotePanels"
     }
 
     var useICloud: Bool {
@@ -104,12 +108,38 @@ final class Settings {
         set { defaults.set(Double(Settings.clampFontSize(newValue)), forKey: Keys.bodyFontSize) }
     }
 
+    /// Show every Markdown marker as plain text in all notes, the way Obsidian's source mode does.
+    var showMarkdownSource: Bool {
+        get { defaults.bool(forKey: Keys.showMarkdownSource) }
+        set { defaults.set(newValue, forKey: Keys.showMarkdownSource) }
+    }
+
     static let defaultBodyFontSize: CGFloat = 13
     static let minBodyFontSize: CGFloat = 11
     static let maxBodyFontSize: CGFloat = 18
 
     static func clampFontSize(_ size: CGFloat) -> CGFloat {
         min(max(size, minBodyFontSize), maxBodyFontSize)
+    }
+
+    /// Whether floating notes show over full-screen apps. On unless the person
+    /// turned it off.
+    var showOverFullScreenApps: Bool {
+        get { defaults.object(forKey: Keys.showOverFullScreenApps) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showOverFullScreenApps) }
+    }
+
+    /// Whether note windows are left out of screen sharing and recordings.
+    var hideWhileScreenSharing: Bool {
+        get { defaults.bool(forKey: Keys.hideWhileScreenSharing) }
+        set { defaults.set(newValue, forKey: Keys.hideWhileScreenSharing) }
+    }
+
+    /// Prototype, off, with no switch in the app: `defaults write` the key to try
+    /// note panels that do not activate the app.
+    var nonActivatingNotePanels: Bool {
+        get { defaults.bool(forKey: Keys.nonActivatingNotePanels) }
+        set { defaults.set(newValue, forKey: Keys.nonActivatingNotePanels) }
     }
 
     /// Color applied to a newly-created note. Defaults to yellow.

@@ -63,7 +63,7 @@ final class QuickSwitcherController: NSWindowController, NSTableViewDataSource, 
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.isMovableByWindowBackground = true
-        panel.level = .floating
+        panel.level = AppWindowPlacement.switcherLevel
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -379,7 +379,7 @@ final class QuickSwitcherController: NSWindowController, NSTableViewDataSource, 
         let text = heading.isEmpty ? note.content : "# \(heading)\n\n\(note.content)"
 
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
-        MarkdownStyler.apply(to: storage)
+        MarkdownStyler.apply(to: storage, atStartOfDocument: false)
         // Nothing is focused in a preview, so every marker should be hidden —
         // it should read like the note, not like its source.
         MarkdownStyler.updateMarkerVisibility(in: storage, selection: NSRange(location: NSNotFound, length: 0))

@@ -21,6 +21,27 @@ protocol TodoTextViewDelegate: AnyObject {
 /// itself is never modified — the checkbox is purely a render layer.
 final class TodoTextView: NSTextView {
     weak var todoDelegate: TodoTextViewDelegate?
+    /// False for a note's body, which has no front matter to skip.
+    var allowsFrontmatter = true
+
+    /// Called after an input method's marked text is accepted as it stands. That
+    /// path changes no characters, so AppKit sends no change notification for it.
+    var didUnmarkText: (() -> Void)?
+
+    override func unmarkText() {
+        let hadMarkedText = hasMarkedText()
+        super.unmarkText()
+        if hadMarkedText { didUnmarkText?() }
+    }
+
+    /// Called as the view gives up focus, while its marked text is still there.
+    var willResignFirstResponder: (() -> Void)?
+
+    override func resignFirstResponder() -> Bool {
+        willResignFirstResponder?()
+        return super.resignFirstResponder()
+    }
+
     private var checkboxElements: [NSRange: CheckboxAccessibilityElement] = [:]
 
     nonisolated static let leadingPaddingForCheckbox: CGFloat = 18
@@ -30,9 +51,19 @@ final class TodoTextView: NSTextView {
         drawCheckboxes(in: dirtyRect)
     }
 
+    /// The characters laid out inside `rect`, in view coordinates, so that walking attributes
+    /// costs what is on screen and not the length of the note.
+    private func characterRange(in rect: NSRect) -> NSRange {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage else { return NSRange(location: 0, length: 0) }
+        let local = rect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let glyphs = lm.glyphRange(forBoundingRect: local, in: tc)
+        let characters = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        return NSIntersectionRange(characters, NSRange(location: 0, length: storage.length))
+    }
+
     private func drawCheckboxes(in dirtyRect: NSRect) {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return }
-        let full = NSRange(location: 0, length: storage.length)
+        let full = characterRange(in: dirtyRect)
 
         storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, _ in
             guard value is NSValue else { return }
@@ -96,7 +127,23 @@ final class TodoTextView: NSTextView {
             onCommandDragEnded?()
             return
         }
+        beginMouseSelection()
         super.mouseDown(with: event)
+        endMouseSelection()
+    }
+
+    /// True from a mouse press in the text until the button is let go. The markers do not show
+    /// or hide while it is, or the text would move sideways under the pointer that is selecting it.
+    private(set) var isSelectingWithMouse = false
+    /// Called when a press ends, so that the markers can settle on the selection it made.
+    var onMouseSelectionEnded: (() -> Void)?
+
+    func beginMouseSelection() { isSelectingWithMouse = true }
+
+    func endMouseSelection() {
+        guard isSelectingWithMouse else { return }
+        isSelectingWithMouse = false
+        onMouseSelectionEnded?()
     }
 
     /// Called after a ⌘-drag finishes, so the controller can snap the note.
@@ -151,6 +198,9 @@ final class TodoTextView: NSTextView {
     /// Turn pasteboard contents into an attachment and return the markdown to
     /// insert, or nil to let the paste proceed normally. Set by the controller,
     /// which owns the store the file has to be written next to.
+    /// Where paste and the link key read from. The general pasteboard, except in tests.
+    var pasteboard: NSPasteboard = .general
+
     var attachmentHandler: ((NSPasteboard) -> String?)?
 
     /// Turns a note-relative attachment path into a file URL. Set by the
@@ -162,23 +212,27 @@ final class TodoTextView: NSTextView {
     /// that is the usual reason to paste a URL onto words; anything else
     /// pastes normally.
     override func paste(_ sender: Any?) {
-        if let markdown = attachmentHandler?(NSPasteboard.general) {
+        if let markdown = attachmentHandler?(pasteboard) {
             insertAsParagraph(markdown)
+            return
+        }
+        if let markdown = richMarkdown(from: pasteboard) {
+            insertText(markdown)
             return
         }
         let selection = selectedRange()
         guard selection.length > 0,
-              let pasted = NSPasteboard.general.string(forType: .string)?
+              let pasted = pasteboard.string(forType: .string)?
                   .trimmingCharacters(in: .whitespacesAndNewlines),
               isLinkLike(pasted) else {
-            super.paste(sender)
+            pasteFromBoard(sender)
             return
         }
 
         let selected = (string as NSString).substring(with: selection)
         // Don't nest a link inside a link.
         guard !selected.contains("]("), !isLinkLike(selected) else {
-            super.paste(sender)
+            pasteFromBoard(sender)
             return
         }
 
@@ -187,6 +241,40 @@ final class TodoTextView: NSTextView {
         textStorage?.replaceCharacters(in: selection, with: replacement)
         didChangeText()
         setSelectedRange(NSRange(location: selection.location + (replacement as NSString).length, length: 0))
+    }
+
+    private func pasteFromBoard(_ sender: Any?) {
+        if pasteboard === NSPasteboard.general { super.paste(sender); return }
+        _ = readSelection(from: pasteboard)
+    }
+
+    /// The Markdown for rich text or HTML on the pasteboard, or nil when it holds only plain text,
+    /// text that is Markdown already, or a URL for the link rule below.
+    private func richMarkdown(from pasteboard: NSPasteboard) -> String? {
+        guard !hasMarkedText(), var markdown = RichPaste.markdown(from: pasteboard) else { return nil }
+        let ns = string as NSString
+        let selection = selectedRange()
+        let lineStart = ns.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        // Inside a line a heading or list mark would turn the line into something else.
+        if selection.location > lineStart && !markdown.contains("\n") { markdown = RichPaste.withoutBlockMarker(markdown) }
+        return markdown
+    }
+
+    /// Plain text, whatever else is on the pasteboard: the text is put in as it is.
+    override func pasteAsPlainText(_ sender: Any?) {
+        guard !hasMarkedText(), let text = pasteboard.string(forType: .string) else {
+            super.pasteAsPlainText(sender)
+            return
+        }
+        insertText(text)
+    }
+
+    private func insertText(_ text: String) {
+        let selection = selectedRange()
+        guard shouldChangeText(in: selection, replacementString: text) else { return }
+        textStorage?.replaceCharacters(in: selection, with: text)
+        didChangeText()
+        setSelectedRange(NSRange(location: selection.location + (text as NSString).length, length: 0))
     }
 
     /// Drop the reference on its own line — an image sitting mid-sentence
@@ -213,55 +301,78 @@ final class TodoTextView: NSTextView {
 
     // MARK: - Markdown shortcuts
 
-    /// ⌘B / ⌘I / ⌘E wrap the selection, ⌘↩ turns the current line into a task.
-    /// Handled here rather than through the main menu so they only apply while
-    /// this editor has focus: the key is offered to every view in the window, so
-    /// the title field and the find bar must not have it act on the body.
+    /// The keys in `EditorShortcuts`. Handled here rather than through the main menu so they
+    /// only apply while this editor has focus: the key is offered to every view in the window,
+    /// so the title field and the find bar must not have it act on the body.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard mods == .command, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-
-        if event.keyCode == 36 || event.keyCode == 76 {     // return, enter
-            return apply { MarkdownEditing.toggleCheckbox($0, selection: $1) }
+        guard window?.firstResponder === self, !hasMarkedText(), let command = EditorShortcuts.command(for: event) else {
+            return super.performKeyEquivalent(with: event)
         }
-
-        let marker: String?
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case "b": marker = "**"
-        case "i": marker = "*"
-        case "e": marker = "`"
-        default:  marker = nil
-        }
-        guard let marker = marker else { return super.performKeyEquivalent(with: event) }
-        return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: marker) }
+        return perform(command)
     }
 
-    /// Indent and outdent list items. Only claims Tab on a list line so it
-    /// still moves focus everywhere else.
-    func indentSelection(outdent: Bool) -> Bool {
-        guard MarkdownEditing.isListLine(string, selection: selectedRange()) else { return false }
-        return apply { text, selection in
-            outdent
-                ? MarkdownEditing.outdent(text, selection: selection)
-                : MarkdownEditing.indent(text, selection: selection)
+    @discardableResult
+    func perform(_ command: EditorCommand) -> Bool {
+        switch command {
+        case .bold: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "**") }
+        case .italic: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "*") }
+        case .code: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "`") }
+        case .strikethrough: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "~~") }
+        case .toggleTask:
+            return apply { MarkdownEditing.toggleCheckbox($0, selection: $1, allowsFrontmatter: allowsFrontmatter) }
+        case .heading(let level):
+            return apply { MarkdownEditing.toggleHeading($0, selection: $1, level: level, allowsFrontmatter: allowsFrontmatter) }
+        case .link:
+            let clipboard = pasteboard.string(forType: .string)
+            return apply { MarkdownEditing.link($0, selection: $1, clipboardURL: clipboard) }
         }
     }
 
     /// Run a transform through the undo-aware editing path so ⌘Z still works.
-    /// `didChangeText()` drives the delegate's usual restyle-and-save path, so
-    /// there's nothing extra to notify.
     private func apply(_ transform: (String, NSRange) -> MarkdownEditing.Edit) -> Bool {
-        let edit = transform(string, selectedRange())
-        guard edit.text != string else {
+        perform(transform(string, selectedRange()))
+    }
+
+    /// Make `edit` the text and the selection. Only the range that differs is replaced,
+    /// as one change, so ⌘Z takes back what the key did and nothing else, and only that
+    /// text is restyled. `didChangeText()` drives the delegate's usual restyle-and-save
+    /// path, so there is nothing extra to notify.
+    @discardableResult
+    func perform(_ edit: MarkdownEditing.Edit) -> Bool {
+        let change = edit.change(from: string)
+        guard change.range.length > 0 || !change.replacement.isEmpty else {
             setSelectedRange(edit.selection)
             return true
         }
-        let whole = NSRange(location: 0, length: (string as NSString).length)
-        guard shouldChangeText(in: whole, replacementString: edit.text) else { return false }
-        textStorage?.replaceCharacters(in: whole, with: edit.text)
+        // The text view undoes a change by selecting what it changed, which for a key that moves
+        // several lines is a span of text the next keystroke would replace. The selection the
+        // key started with comes back on undo and the one it ended with on redo.
+        undoManager?.beginUndoGrouping()
+        defer { undoManager?.endUndoGrouping() }
+        registerSelection(restoring: selectedRange(), then: nil)
+        guard shouldChangeText(in: change.range, replacementString: change.replacement) else { return false }
+        textStorage?.replaceCharacters(in: change.range, with: change.replacement)
         didChangeText()
+        registerSelection(restoring: nil, then: edit.selection)
         setSelectedRange(edit.selection)
         return true
+    }
+
+    /// An undo step that sets `restore` when it runs and leaves the opposite step for the way
+    /// back. Undo runs the steps of a group last to first: the one registered before the text
+    /// change sets the selection after the text is back, and the one registered after it does
+    /// so after the text is redone.
+    private func registerSelection(restoring restore: NSRange?, then other: NSRange?) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated {
+                if let restore = restore {
+                    let length = view.textStorage?.length ?? 0
+                    let location = min(restore.location, length)
+                    view.setSelectedRange(NSRange(location: location, length: min(restore.length, length - location)))
+                }
+                view.registerSelection(restoring: other, then: restore)
+            }
+        }
     }
 
     // MARK: - Accessibility
@@ -327,9 +438,75 @@ final class TodoTextView: NSTextView {
         return window.convertToScreen(convert(inView, to: nil))
     }
 
+    /// The system's text menu with the formatting commands in front, so that what the keys do is
+    /// there for someone who does not know them. The keys shown are those of `EditorShortcuts`.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard menu.items.first?.title != "Format" else { return menu }
+        let format = NSMenu(title: "Format")
+        let order: [EditorCommand] = [.bold, .italic, .strikethrough, .code, .link]
+            + (1...6).map { EditorCommand.heading($0) } + [.toggleTask]
+        for command in order {
+            if case .heading(1) = command { format.addItem(.separator()) }
+            if case .toggleTask = command { format.addItem(.separator()) }
+            let item = NSMenuItem(title: command.title, action: #selector(formatMenuItemChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+            if let shortcut = EditorShortcuts.all.first(where: { $0.command == command }) {
+                item.keyEquivalent = shortcut.key
+                item.keyEquivalentModifierMask = shortcut.modifiers
+            }
+            format.addItem(item)
+        }
+        let entry = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        entry.submenu = format
+        menu.insertItem(entry, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func formatMenuItemChosen(_ sender: NSMenuItem) {
+        guard let command = sender.representedObject as? EditorCommand, !hasMarkedText() else { return }
+        _ = perform(command)
+    }
+
+    /// Where the pointer is not the text cursor: an arrow over a checkbox, which a click toggles
+    /// rather than edits, and a pointing hand over a link.
+    func cursorRegions() -> [(rect: NSRect, cursor: NSCursor)] {
+        guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return [] }
+        var regions: [(rect: NSRect, cursor: NSCursor)] = []
+        let visible = visibleRect
+        let full = characterRange(in: visible)
+        storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, _ in
+            guard value is NSValue else { return }
+            let rect = self.boundingRectInView(for: range, lm: lm, tc: tc)
+            if !rect.isEmpty, rect.intersects(visible) { regions.append((rect, .arrow)) }
+        }
+        storage.enumerateAttribute(.link, in: full, options: []) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { rect, _ in
+                let placed = rect.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+                if placed.width > 0, placed.intersects(visible) { regions.append((placed, .pointingHand)) }
+            }
+        }
+        return regions
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for region in cursorRegions() { addCursorRect(region.rect.intersection(visibleRect), cursor: region.cursor) }
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        window?.invalidateCursorRects(for: self)
+    }
+
     private func checkboxStartIndex(at point: NSPoint) -> Int? {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return nil }
-        let full = NSRange(location: 0, length: storage.length)
+        let full = characterRange(in: NSRect(x: bounds.minX, y: point.y - 1, width: bounds.width, height: 2))
         var hit: Int?
         storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, stop in
             guard value is NSValue else { return }

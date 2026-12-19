@@ -40,6 +40,9 @@ enum MarkdownFile {
         /// one read is written as the lines it was read from, so its quoting
         /// and layout (and a date in a format the app does not write) stay.
         var originals: [String: Original] = [:]
+        /// The file began with a UTF-8 byte-order mark, which is kept in front of whatever
+        /// is written first.
+        var hasByteOrderMark = false
 
         func value(for key: String) -> String? {
             frontmatter.first(where: { $0.0 == key })?.1
@@ -52,6 +55,15 @@ enum MarkdownFile {
     /// slots (the first one of each name) and every other line is kept verbatim
     /// in `layout`. With none named there is no layout and every key is read.
     static func parse(_ raw: String, ownedKeys: Set<String> = []) -> Document {
+        guard raw.unicodeScalars.first == byteOrderMark else { return parseText(raw, ownedKeys: ownedKeys) }
+        var document = parseText(String(raw.unicodeScalars.dropFirst()), ownedKeys: ownedKeys)
+        document.hasByteOrderMark = true
+        return document
+    }
+
+    static let byteOrderMark: Unicode.Scalar = "\u{FEFF}"
+
+    private static func parseText(_ raw: String, ownedKeys: Set<String>) -> Document {
         let lines = raw.components(separatedBy: "\n")
         // Trimming newlines as well as spaces keeps CRLF files working: a
         // vault edited on Windows leaves a `\r` on every line, which used to
@@ -145,7 +157,8 @@ enum MarkdownFile {
     static func serialize(
         _ document: Document, forceQuoteKeys: Set<String> = [], blockListKeys: Set<String> = []
     ) -> String {
-        var out = "\(separator)\n"
+        var out = document.hasByteOrderMark ? String(byteOrderMark) : ""
+        out += "\(separator)\n"
         var written: Set<String> = []
         func write(_ key: String, _ value: String) {
             written.insert(key)
@@ -182,6 +195,150 @@ enum MarkdownFile {
         out += "\(separator)\n\n"
         out += document.body
         return out
+    }
+
+    // MARK: - Aliases
+
+    /// The names Obsidian lets other notes use for this one: the value of an
+    /// `aliases` (or the older `alias`) key in the frontmatter lines the app does
+    /// not own. A flow list, a block list and a single value all read. Nothing is
+    /// ever written back.
+    static func aliases(in layout: [Slot]) -> [String] {
+        for slot in layout {
+            guard case let .verbatim(text) = slot,
+                  let key = topLevelKey(of: text.components(separatedBy: "\n")[0]),
+                  key == "aliases" || key == "alias" else { continue }
+            return aliasItems(in: text)
+        }
+        return []
+    }
+
+    private static func aliasItems(in text: String) -> [String] {
+        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
+        guard let colon = lines[0].firstIndex(of: ":") else { return [] }
+        let rest = withoutComment(String(lines[0][lines[0].index(after: colon)...])).trimmingCharacters(in: .whitespaces)
+        let items: [String]
+        if rest.isEmpty {
+            items = lines.dropFirst()
+                .map { withoutComment($0).trimmingCharacters(in: .whitespaces) }
+                .filter { $0 == "-" || $0.hasPrefix("- ") }
+                .flatMap { scalar(String($0.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+        } else if rest.first == "[" {
+            // A flow list may run over several lines.
+            var flow = rest
+            for line in lines.dropFirst() where !flow.contains("]") || flowIsOpen(flow) {
+                flow += " " + withoutComment(line).trimmingCharacters(in: .whitespaces)
+            }
+            items = flowItems(flow)
+        } else {
+            items = scalar(rest)
+        }
+        return items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// One value: nothing for an empty or null one.
+    private static func scalar(_ raw: String) -> [String] {
+        if raw.isEmpty || raw == "~" || raw.lowercased() == "null" { return [] }
+        return [quotedValue(raw).value]
+    }
+
+    /// `text` without a trailing ` # comment`, where the `#` is outside any quotes.
+    private static func withoutComment(_ text: String) -> String {
+        var quote: Character?
+        var previous: Character = " "
+        var index = text.startIndex
+        while index < text.endIndex {
+            let character = text[index]
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if (character == "\"" || character == "'") && (previous.isWhitespace || "[,".contains(previous)) {
+                quote = character
+            } else if character == "#", previous.isWhitespace {
+                return String(text[..<index])
+            }
+            previous = character
+            index = text.index(after: index)
+        }
+        return text
+    }
+
+    /// A flow list whose closing bracket has not come yet, outside quotes.
+    private static func flowIsOpen(_ text: String) -> Bool {
+        var quote: Character?
+        var depth = 0
+        var previous: Character = "["
+        for character in text {
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if (character == "\"" || character == "'") && (previous.isWhitespace || "[,".contains(previous)) {
+                quote = character
+            } else if character == "[" {
+                depth += 1
+            } else if character == "]" {
+                depth -= 1
+            }
+            previous = character
+        }
+        return depth > 0
+    }
+
+    /// The items of a flow list. A quote opens an item only at its start, so an
+    /// apostrophe inside a word is just a letter.
+    private static func flowItems(_ flow: String) -> [String] {
+        var text = Substring(flow.trimmingCharacters(in: .whitespaces))
+        guard text.first == "[" else { return [] }
+        text = text.dropFirst()
+        var items: [String] = []
+        while true {
+            text = text.drop { $0.isWhitespace }
+            if text.isEmpty || text.first == "]" { break }
+            if text.first == "," { text = text.dropFirst(); continue }
+            if let open = text.first, open == "\"" || open == "'" {
+                let (value, rest) = quoted(text)
+                items.append(value)
+                text = rest.drop { $0 != "," && $0 != "]" }
+            } else {
+                let end = text.firstIndex { $0 == "," || $0 == "]" } ?? text.endIndex
+                items.append(String(text[..<end]).trimmingCharacters(in: .whitespaces))
+                text = text[end...]
+            }
+        }
+        return items
+    }
+
+    /// A value that may be quoted, with the quotes and escapes taken off.
+    private static func quotedValue(_ raw: String) -> (value: String, rest: Substring) {
+        guard let open = raw.first, open == "\"" || open == "'" else { return (raw, "") }
+        return quoted(Substring(raw))
+    }
+
+    /// The quoted string at the start of `text` and what follows its closing quote.
+    /// `''` is a quote inside a single-quoted string; a backslash escapes in a double-quoted one.
+    private static func quoted(_ text: Substring) -> (String, Substring) {
+        let open = text.first!
+        var value = ""
+        var index = text.index(after: text.startIndex)
+        while index < text.endIndex {
+            let character = text[index]
+            let next = text.index(after: index)
+            if open == "'", character == "'" {
+                if next < text.endIndex, text[next] == "'" {
+                    value.append("'")
+                    index = text.index(after: next)
+                    continue
+                }
+                return (value, text[next...])
+            }
+            if open == "\"", character == "\\", next < text.endIndex {
+                value.append(text[next])
+                index = text.index(after: next)
+                continue
+            }
+            if open == "\"", character == "\"" { return (value, text[next...]) }
+            value.append(character)
+            index = next
+        }
+        return (value, "")
     }
 
     // MARK: - Reading blocks

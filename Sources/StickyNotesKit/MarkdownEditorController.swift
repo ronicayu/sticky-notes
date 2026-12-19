@@ -27,8 +27,11 @@ final class SlashReplacement: NSObject {
         var listEditing = false
         /// Typing `/` opens the date, time and block menu.
         var slashMenu = false
+        /// The text is a whole file, which may start with YAML front matter. A note's body
+        /// has had its front matter cut off already, so a `---` at its start is a rule.
+        var hasFrontmatter = true
 
-        static let note = Options(verticalInset: 8, listEditing: true, slashMenu: true)
+        static let note = Options(verticalInset: 8, listEditing: true, slashMenu: true, hasFrontmatter: false)
         static let daily = Options(
             verticalInset: 4,
             lineFragmentPadding: TodoTextView.leadingPaddingForCheckbox,
@@ -44,12 +47,18 @@ final class SlashReplacement: NSObject {
 
     /// Called first on every user edit, before the text is restyled.
     var onTextChange: ((String) -> Void)?
+    /// Called when showing or hiding markers changed how the text is laid out, which can change
+    /// how tall it is.
+    var onLayoutChange: (() -> Void)?
     /// Called when Up is pressed on the first line. Nil leaves the key alone.
     var onMoveUpFromFirstLine: (() -> Void)?
     /// The labels offered when a `#word` is typed. Nil turns the completion off.
     var labelProvider: (() -> [String])?
     /// Called with the label the person picked from the completion list.
     var onLabelTyped: ((String) -> Void)?
+    /// The names offered after `[[`: the titles of the notes in the store, unless the host says
+    /// otherwise. Nil turns the completion off.
+    var linkTargetProvider: (() -> [WikiLink.Candidate])?
 
     private let options: Options
     private let clock: AppClock
@@ -63,15 +72,20 @@ final class SlashReplacement: NSObject {
     /// The selection the hidden markers were last worked out for. Markers away
     /// from it, and from what was restyled, are already right.
     private var visibilitySelection: NSRange?
+    /// A full restyle was asked for during a composition and is done when it ends.
+    private var restyleWaitsForComposition = false
     private var labelPanel: LabelCompletionPanel?
     /// Character index of the `#` that opened the active completion, if any.
     private var labelTriggerStart: Int?
+    /// Character index just after the `[[` that opened the active link completion, if any.
+    private var linkTriggerStart: Int?
 
     init(text: String = "", store: NoteStore, clock: AppClock, options: Options) {
         self.options = options
         self.clock = clock
         textStorage = NSTextStorage(string: text)
-        layoutManager = NSLayoutManager()
+        lastReportedText = text
+        layoutManager = MarkdownLayoutManager()
         textStorage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -110,6 +124,9 @@ final class SlashReplacement: NSObject {
         textView.delegate = self
         textStorage.delegate = self
         textView.todoDelegate = self
+        textView.didUnmarkText = { [weak self] in self?.reportTextHeldBackWhileComposing() }
+        textView.willResignFirstResponder = { [weak self] in self?.endComposition() }
+        textView.onMouseSelectionEnded = { [weak self] in self?.refreshMarkerVisibility() }
         layoutManager.delegate = markerLayout
         textView.attachmentHandler = { [weak store] pasteboard in
             guard let store = store else { return nil }
@@ -119,6 +136,9 @@ final class SlashReplacement: NSObject {
             guard let store = store else { return nil }
             return Attachments.resolve(reference, for: store)
         }
+        linkTargetProvider = { [weak store] in store.map { WikiLink.completionCandidates(in: $0.loadActive()) } ?? [] }
+        restyler.allowsFrontmatter = options.hasFrontmatter
+        textView.allowsFrontmatter = options.hasFrontmatter
         restyle()
     }
 
@@ -126,6 +146,12 @@ final class SlashReplacement: NSObject {
 
     /// Restyle the whole text and re-hide the markers the caret is not in.
     func restyle() {
+        // Restyling resets the attributes of the input method's draft, which it draws with.
+        guard !textView.hasMarkedText() else {
+            restyleWaitsForComposition = true
+            return
+        }
+        restyleWaitsForComposition = false
         let restyled = restyler.restyleAll(textStorage)
         pendingEdit = nil
         rehideMarkers(restyled: restyled, edit: nil)
@@ -137,6 +163,11 @@ final class SlashReplacement: NSObject {
     /// marked text's attributes. The restyle happens when it is committed.
     private func restyleAfterEdit() {
         guard !textView.hasMarkedText() else { return }
+        if restyleWaitsForComposition {
+            pendingEdit = nil
+            restyle()
+            return
+        }
         guard let edit = pendingEdit else {
             restyle()
             return
@@ -156,6 +187,7 @@ final class SlashReplacement: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.orphanCheckQueued = false
+            self.reportTextHeldBackWhileComposing()
             if self.pendingEdit != nil && !self.textView.hasMarkedText() { self.restyleAfterEdit() }
         }
     }
@@ -178,11 +210,20 @@ final class SlashReplacement: NSObject {
         let selection = textView.selectedRange()
         let dirty = dirtyRanges(selection: selection, restyled: restyled, edit: edit)
         visibilitySelection = selection
+        var touched = false
         for range in dirty ?? [NSRange(location: 0, length: textStorage.length)] {
-            MarkdownStyler.updateMarkerVisibility(in: textStorage, selection: selection, within: range)
+            // A restyled range lost its flags and has no glyphs yet, so it is always refreshed;
+            // elsewhere only a change in what is hidden touches the layout.
+            let changed = MarkdownStyler.updateMarkerVisibility(in: textStorage, selection: selection, within: range)
+            guard changed || restyled.map({ NSIntersectionRange($0, range).length > 0 }) == true else { continue }
             layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+            touched = true
         }
-        layoutManager.ensureLayout(for: layoutManager.textContainers[0])
+        if touched {
+            layoutManager.ensureLayout(for: layoutManager.textContainers[0])
+            textView.window?.invalidateCursorRects(for: textView)
+            onLayoutChange?()
+        }
     }
 
     /// The text whose markers may need another look, or nil for all of it.
@@ -202,11 +243,20 @@ final class SlashReplacement: NSObject {
             before = NSRange(location: start, length: max(0, moved(NSMaxRange(previous)) - start))
         }
         var ranges: [NSRange] = []
+        var blocks: MarkdownBlocks?
         for around in [selection, before] {
-            let clamped = NSIntersectionRange(around, NSRange(location: 0, length: text.length))
-            let place = clamped.length == 0 ? NSRange(location: min(around.location, text.length), length: 0) : clamped
-            guard let paragraphs = MarkdownRestyler.slice(of: text, around: place) else { return nil }
-            ranges.append(paragraphs)
+            let start = min(around.location, text.length)
+            let span = NSRange(location: start, length: min(around.length, text.length - start))
+            if let known = restyler.chunkRange(around: span, length: text.length) {
+                ranges.append(known)
+            } else {
+                let scanned = blocks ?? MarkdownBlocks(text, allowsFrontmatter: options.hasFrontmatter)
+                blocks = scanned
+                ranges.append(scanned.chunkRange(around: span))
+            }
+        }
+        if ranges.count == 2, NSIntersectionRange(ranges[0], ranges[1]).length > 0 || ranges[0] == ranges[1] {
+            ranges = [NSUnionRange(ranges[0], ranges[1])]
         }
         if let restyled = restyled {
             if restyled.length >= text.length { return nil }
@@ -234,6 +284,7 @@ final class SlashReplacement: NSObject {
     /// not call the delegate, so this never counts as an edit.
     func replaceText(_ text: String) {
         let oldSelection = textView.selectedRange()
+        lastReportedText = text
         textStorage.replaceCharacters(in: NSRange(location: 0, length: textStorage.length), with: text)
         // The recorded undo operations refer to ranges in the text we just
         // threw away; replaying them against the new string garbles it.
@@ -249,11 +300,52 @@ final class SlashReplacement: NSObject {
     /// make must not open a menu for it.
     var isEditingProgrammatically = false
 
+    /// A change arrived while an input method was composing and was not passed on.
+    private var textHeldBackWhileComposing = false
+
+    /// The text last handed to `onTextChange`, or put in by `replaceText`. A change
+    /// that leaves the text equal to it is not an edit: a cancelled composition
+    /// must not make the document save a note the person did not change.
+    private var lastReportedText: String
+
+    private func reportText() {
+        let text = textView.string
+        guard text != lastReportedText else { return }
+        lastReportedText = text
+        onTextChange?(text)
+    }
+
+    /// End an input method's composition that has not been committed, keeping the
+    /// draft as typed, and hand the text to the document. Call it before anything
+    /// that saves or hides the text, because the input method may never commit.
+    func endComposition() {
+        if textView.hasMarkedText() { textView.unmarkText() }
+        reportTextHeldBackWhileComposing()
+        if restyleWaitsForComposition && !textView.hasMarkedText() { restyle() }
+    }
+
+    /// Pass on text that was held back during a composition, once nothing is
+    /// marked any more. A composition can end without a change notification.
+    private func reportTextHeldBackWhileComposing() {
+        guard textHeldBackWhileComposing, !textView.hasMarkedText() else { return }
+        textHeldBackWhileComposing = false
+        reportText()
+        restyleAfterEdit()
+    }
+
     func textDidChange(_ notification: Notification) {
-        onTextChange?(textView.string)
+        // Marked text is an input method's draft (unfinished pinyin, for one). It
+        // is not the person's text yet, so the document must not save it.
+        guard !textView.hasMarkedText() else {
+            textHeldBackWhileComposing = true
+            return
+        }
+        textHeldBackWhileComposing = false
+        reportText()
         restyleAfterEdit()
         guard !isEditingProgrammatically else { return }
         if options.slashMenu { detectSlashTrigger() }
+        if detectLinkTrigger() { return }
         detectLabelTrigger()
     }
 
@@ -287,25 +379,59 @@ final class SlashReplacement: NSObject {
         return (NSRange(location: start, length: end - start), first.changeInLength + second.changeInLength)
     }
 
+    /// A caret never rests inside a list line's hidden indent or its marker, checkbox and
+    /// the spaces after it: one arrow press crosses each of them, as it crosses one
+    /// character. Moving forward lands after the run, moving back before it.
+    func textView(
+        _ textView: NSTextView, willChangeSelectionFromCharacterRange oldSelectedCharRange: NSRange,
+        toCharacterRange newSelectedCharRange: NSRange
+    ) -> NSRange {
+        let target = newSelectedCharRange
+        guard textView === self.textView, !MarkdownStyler.showsSource, textStorage.length > 0,
+              !textView.hasMarkedText() else { return target }
+        if target.length == 0 {
+            guard let run = atomicRun(containing: target.location), run.location < target.location else { return target }
+            return NSRange(location: target.location > oldSelectedCharRange.location ? NSMaxRange(run) : run.location, length: 0)
+        }
+        // A selection takes in the whole of a marker or an indent it reaches into, so that what
+        // it covers is what is drawn as covered.
+        var start = target.location
+        var end = NSMaxRange(target)
+        if let run = atomicRun(containing: start), run.location < start { start = run.location }
+        if let run = atomicRun(containing: end), run.location < end { end = NSMaxRange(run) }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// The hidden indent, marker or checkbox that `location` is in or at the end of, if any.
+    private func atomicRun(containing location: Int) -> NSRange? {
+        guard location > 0, location < textStorage.length,
+              textStorage.attribute(.mdAtomic, at: location, effectiveRange: nil) != nil else { return nil }
+        var run = NSRange()
+        textStorage.attribute(
+            .mdAtomic, at: location, longestEffectiveRange: &run, in: NSRange(location: 0, length: textStorage.length))
+        return run
+    }
+
     func textViewDidChangeSelection(_ notification: Notification) {
         if pendingEdit != nil {
             // Typing moves the caret before it reports the change, and that report
             // restyles. If none comes, the check restyles instead.
             checkForUnreportedEdit()
-        } else {
+        } else if !textView.isSelectingWithMouse {
             refreshMarkerVisibility()
         }
         // Caret moved away from the active `#word` → kill the panel.
         if labelTriggerStart != nil { detectLabelTrigger() }
+        if linkTriggerStart != nil { _ = detectLinkTrigger() }
     }
 
     /// Body editor key handling.
     /// - While the label list is up, arrows, Enter, Tab and Escape drive it.
     /// - Escape otherwise closes the find bar, then ends editing.
     /// - Up on the first line hands over to the host (the title).
-    /// - Enter inside a bullet/ordered/checkbox item continues the list, or
-    ///   strips the marker if the item is empty, exiting the list.
-    /// - Tab indents a list item; anywhere else it keeps its normal meaning.
+    /// - Return, Tab, Shift-Tab and Backspace on a list item or a quote line do
+    ///   what `ListEditing` says; anywhere else they keep their normal meaning.
+    ///   None of it runs while an input method has marked text.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard textView === self.textView else { return false }
 
@@ -342,17 +468,27 @@ final class SlashReplacement: NSObject {
             return true
         }
 
-        guard options.listEditing else { return false }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            return handleListContinuation()
+        guard options.listEditing, !self.textView.hasMarkedText(), let key = Self.listKey(for: commandSelector) else {
+            return false
         }
-        if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            return self.textView.indentSelection(outdent: false)
+        if key == .backspace && !ListEditing.backspaceMayApply(in: self.textView.string, at: self.textView.selectedRange()) {
+            return false
         }
-        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
-            return self.textView.indentSelection(outdent: true)
+        guard let edit = ListEditing.handle(
+            key, in: self.textView.string, selection: self.textView.selectedRange(), allowsFrontmatter: options.hasFrontmatter) else {
+            return false
         }
-        return false
+        return self.textView.perform(edit)
+    }
+
+    private static func listKey(for selector: Selector) -> ListEditing.Key? {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): return .newline
+        case #selector(NSResponder.insertTab(_:)): return .tab
+        case #selector(NSResponder.insertBacktab(_:)): return .backtab
+        case #selector(NSResponder.deleteBackward(_:)): return .backspace
+        default: return nil
+        }
     }
 
     /// Escape with no label list open. Left to AppKit it would pop the system
@@ -370,113 +506,18 @@ final class SlashReplacement: NSObject {
         return true
     }
 
-    // MARK: - Lists
-
-    /// On Enter: if the current line is a list/checkbox item, either continue
-    /// the list with the next marker or — if the item is empty — strip the
-    /// marker and let the regular newline through to exit the list.
-    private func handleListContinuation() -> Bool {
-        let str = textView.string as NSString
-        let selection = textView.selectedRange()
-        let lineRange = str.lineRange(for: NSRange(location: selection.location, length: 0))
-        var lineText = str.substring(with: lineRange)
-        if lineText.hasSuffix("\n") { lineText.removeLast() }
-        let lineNS = lineText as NSString
-
-        // Checkbox: "[indent]- [ ] " or "[indent]- [x] "
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)-[ \t]\[[ xX]\][ \t]?(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let rest = lineNS.substring(with: m.range(at: 2))
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)- [ ] "
-            )
-        }
-
-        // Bullet: "- " or "* " (with optional indent)
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)([-*])\s(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let bullet = lineNS.substring(with: m.range(at: 2))
-            let rest = lineNS.substring(with: m.range(at: 3))
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)\(bullet) "
-            )
-        }
-
-        // Ordered: "1. ", "23. " (with optional indent)
-        if let regex = try? NSRegularExpression(pattern: #"^([ \t]*)(\d+)\.\s(.*)$"#),
-           let m = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
-            let indent = lineNS.substring(with: m.range(at: 1))
-            let numStr = lineNS.substring(with: m.range(at: 2))
-            let rest = lineNS.substring(with: m.range(at: 3))
-            let next = (Int(numStr) ?? 0) + 1
-            let prefixLen = lineNS.length - (rest as NSString).length
-            return continueOrExitList(
-                lineRange: lineRange,
-                prefixLen: prefixLen,
-                rest: rest,
-                continuation: "\(indent)\(next). "
-            )
-        }
-
-        return false
-    }
-
-    private func continueOrExitList(lineRange: NSRange,
-                                    prefixLen: Int,
-                                    rest: String,
-                                    continuation: String) -> Bool {
-        let restTrimmed = rest.trimmingCharacters(in: .whitespaces)
-        let selection = textView.selectedRange()
-
-        if restTrimmed.isEmpty {
-            // Empty item — strip the marker so this Enter starts a new line
-            // outside the list. Return false so NSTextView handles the Enter.
-            let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
-            guard textView.shouldChangeText(in: prefixRange, replacementString: "") else { return false }
-            textStorage.replaceCharacters(in: prefixRange, with: "")
-            textView.didChangeText()
-            return false
-        } else {
-            // Continue the list.
-            let insertion = "\n" + continuation
-            let insertRange = NSRange(location: selection.location, length: 0)
-            guard textView.shouldChangeText(in: insertRange, replacementString: insertion) else { return false }
-            textStorage.replaceCharacters(in: insertRange, with: insertion)
-            textView.didChangeText()
-            return true
-        }
-    }
-
     // MARK: - TodoTextViewDelegate
 
     /// Flip the bracket character (`[ ]` ↔ `[x]`) inside the markdown source
     /// for the checkbox at the given character index. The checkbox visual is
     /// re-rendered when the change reaches `textDidChange`.
     func textViewDidToggleCheckbox(at charIndex: Int) {
-        let str = textStorage.string as NSString
-        guard charIndex < str.length else { return }
-
-        let lineRange = str.lineRange(for: NSRange(location: charIndex, length: 0))
-        let lineNS = str.substring(with: lineRange) as NSString
-        let bracketInLine = lineNS.range(of: "[")
-        guard bracketInLine.location != NSNotFound,
-              bracketInLine.location + 1 < lineNS.length else { return }
-
-        let bracketCharIdx = lineRange.location + bracketInLine.location + 1
-        let current = str.substring(with: NSRange(location: bracketCharIdx, length: 1))
-        let replacement = current.lowercased() == "x" ? " " : "x"
-
-        let range = NSRange(location: bracketCharIdx, length: 1)
+        let blocks = MarkdownBlocks(textStorage.string, allowsFrontmatter: options.hasFrontmatter)
+        guard charIndex >= 0, charIndex <= textStorage.length,
+              let box = blocks.lines[blocks.lineIndex(at: charIndex)].checkbox else { return }
+        let range = NSRange(location: box.location + 1, length: 1)
+        let current = (textStorage.string as NSString).substring(with: range)
+        let replacement = current == " " ? "x" : " "
         guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
         textStorage.replaceCharacters(in: range, with: replacement)
         textView.didChangeText()
@@ -653,7 +694,11 @@ final class SlashReplacement: NSObject {
         if let panel = labelPanel { return panel }
         let panel = LabelCompletionPanel()
         panel.onAccept = { [weak self] item in
-            self?.acceptLabelCompletion(item)
+            if case .link(let name) = item {
+                self?.acceptLinkCompletion(name)
+            } else {
+                self?.acceptLabelCompletion(item)
+            }
         }
         labelPanel = panel
         return panel
@@ -664,6 +709,7 @@ final class SlashReplacement: NSObject {
     func dismissLabelCompletion() {
         if let panel = labelPanel, panel.isVisible { panel.orderOut(nil) }
         labelTriggerStart = nil
+        linkTriggerStart = nil
     }
 
     private func positionLabelPanel(_ panel: LabelCompletionPanel, below charIndex: Int) {
@@ -700,5 +746,95 @@ final class SlashReplacement: NSObject {
         }
         onLabelTyped?(item.labelName)
         dismissLabelCompletion()
+    }
+
+    // MARK: - Link completion
+
+    /// How far back from the caret a `[[` can be and still open a link.
+    static let linkTriggerReach = 80
+
+    /// After `[[` and some letters, offer the names of the notes. True while the list is up.
+    /// Nothing is offered once the target holds a `|` or a `#`, which are an alias and a
+    /// heading, or when the link has been closed.
+    @discardableResult
+    private func detectLinkTrigger() -> Bool {
+        guard let provider = linkTargetProvider else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { dismissLinkCompletion(); return false }
+        let str = textStorage.mutableString
+        let cursor = min(selection.location, str.length)
+        let limit = max(0, cursor - Self.linkTriggerReach)
+
+        var i = cursor - 1
+        while i >= limit {
+            let unit = str.character(at: i)
+            if unit == 0x0A || unit == 0x5D || unit == 0x7C || unit == 0x23 { break }
+            if unit == 0x5B, i > 0, str.character(at: i - 1) == 0x5B {
+                let start = i + 1
+                let typed = str.substring(with: NSRange(location: start, length: cursor - start))
+                guard !isInCode(at: i - 1) else { break }
+                let found = WikiLink.matches(for: typed, in: provider())
+                guard !found.isEmpty else { break }
+                showLinkCompletion(found, openedAt: i - 1, start: start)
+                return true
+            }
+            i -= 1
+        }
+        if linkTriggerStart != nil { dismissLabelCompletion() }
+        return false
+    }
+
+    private func dismissLinkCompletion() {
+        if linkTriggerStart != nil { dismissLabelCompletion() }
+    }
+
+    /// Whether `location` is in a fenced, indented or verbatim block, or in a code span.
+    private func isInCode(at location: Int) -> Bool {
+        let text = textStorage.string as NSString
+        let blocks = MarkdownBlocks(text, allowsFrontmatter: options.hasFrontmatter)
+        let line = blocks.lines[blocks.lineIndex(at: location)]
+        switch line.kind {
+        case .code, .fence, .rawBlock, .frontmatter: return true
+        default: break
+        }
+        let before = text.substring(with: NSRange(location: line.range.location, length: max(0, location - line.range.location)))
+        return before.filter { $0 == "`" }.count % 2 == 1
+    }
+
+    private func showLinkCompletion(_ candidates: [WikiLink.Candidate], openedAt bracket: Int, start: Int) {
+        let panel = completionPanel()
+        labelTriggerStart = nil
+        linkTriggerStart = start
+        offeredCandidates = candidates
+        panel.setItems(candidates.map { .link($0.name) })
+        positionLabelPanel(panel, below: bracket)
+        if !panel.isVisible { panel.orderFront(nil) }
+    }
+
+    /// The names on offer while a link is being typed, for tests.
+    var offeredLinkNames: [String] {
+        guard linkTriggerStart != nil, labelPanel?.isVisible == true else { return [] }
+        return labelPanel?.items.map(\.labelName) ?? []
+    }
+
+    private var offeredCandidates: [WikiLink.Candidate] = []
+
+    private func acceptLinkCompletion(_ picked: String) {
+        guard let start = linkTriggerStart else { return }
+        let name = offeredCandidates.first { $0.name == picked }?.insertion ?? WikiLink.safeTarget(picked)
+        let cursor = textView.selectedRange().location
+        guard cursor >= start, cursor <= textStorage.length else {
+            dismissLabelCompletion()
+            return
+        }
+        dismissLabelCompletion()
+        let text = textStorage.string as NSString
+        let closed = text.length >= cursor + 2 && text.substring(with: NSRange(location: cursor, length: 2)) == "]]"
+        let range = NSRange(location: start, length: cursor - start)
+        let replacement = closed ? name : name + "]]"
+        guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
+        textStorage.replaceCharacters(in: range, with: replacement)
+        textView.didChangeText()
+        textView.setSelectedRange(NSRange(location: start + (name as NSString).length + 2, length: 0))
     }
 }

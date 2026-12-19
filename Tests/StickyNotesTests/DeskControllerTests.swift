@@ -44,7 +44,7 @@ import XCTest
     private func makeDesk() -> DeskController {
         undo = UndoCenter(clock: clock)
         scheduler = TestScheduler(clock: clock)
-        return DeskController(
+        let desk = DeskController(
             store: store,
             settings: isolated.settings,
             clock: clock,
@@ -52,6 +52,8 @@ import XCTest
             recovery: RecoveryFiles(settings: isolated.settings, store: store, clock: clock),
             scheduler: scheduler
         )
+        desk.motionDuration = { _ in 0 }
+        return desk
     }
 
     @discardableResult
@@ -87,6 +89,37 @@ import XCTest
         desk.restoreActiveNotes()
 
         XCTAssertEqual(Set(desk.windowControllers.keys), [first.id])
+    }
+
+    // MARK: - Capture focus
+
+    private func assertCaretIsInTheBody(of id: UUID, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let controller = desk.windowControllers[id], let window = controller.window else {
+            return XCTFail("no window for the new note", file: file, line: line)
+        }
+        XCTAssertTrue(window.firstResponder === controller.textView, message, file: file, line: line)
+    }
+
+    func testANewEmptyNoteStartsWithTheCaretInTheBody() {
+        desk.newNote()
+        let id = desk.windowControllers.keys.first
+        XCTAssertNotNil(id)
+        assertCaretIsInTheBody(of: id!, "an empty note must take typing, not a title")
+    }
+
+    func testANoteMadeWithOnlyATitleStartsInTheBodyAndKeepsTheTitleEditable() throws {
+        let id = desk.makeNote(title: "Groceries")
+        assertCaretIsInTheBody(of: id, "a note made from a search starts in the body")
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertEqual(controller.titleField.stringValue, "Groceries")
+        XCTAssertTrue(controller.titleField.isEditable)
+    }
+
+    func testANoteMadeWithTextPutsTheCaretAfterTheText() throws {
+        let id = desk.makeNote(text: "clipped words")
+        assertCaretIsInTheBody(of: id, "text arrived from outside")
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertEqual(controller.textView.selectedRange(), NSRange(location: 13, length: 0))
     }
 
     // MARK: - Visibility
@@ -278,6 +311,49 @@ import XCTest
 
         let size = (controller.editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize
         XCTAssertEqual(size, isolated.settings.bodyFontSize)
+    }
+
+    // MARK: - Markdown source
+
+    func testShowMarkdownSourceIsRememberedAndRestylesOpenNotesLive() throws {
+        defer { MarkdownStyler.showsSource = false }
+        var note = Note.makeNew(frame: NSRect(x: 40, y: 40, width: 240, height: 200), now: clock.now())
+        note.content = "- a\n\t- [ ] b"
+        store.save(note)
+        desk.restoreActiveNotes()
+        let storage = try XCTUnwrap(desk.windowControllers[note.id]).editor.textStorage
+        XCTAssertNotNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+        XCTAssertNotNil(storage.attribute(.checkboxRange, at: 8, effectiveRange: nil))
+
+        desk.toggleMarkdownSource()
+        XCTAssertTrue(isolated.settings.showMarkdownSource)
+        XCTAssertNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+        XCTAssertNil(storage.attribute(.checkboxRange, at: 8, effectiveRange: nil))
+        XCTAssertEqual(storage.string, "- a\n\t- [ ] b", "the file is not touched")
+
+        desk.toggleMarkdownSource()
+        XCTAssertFalse(isolated.settings.showMarkdownSource)
+        XCTAssertNotNil(storage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+    }
+
+    func testANewDeskStartsInTheSavedSourceMode() {
+        defer { MarkdownStyler.showsSource = false }
+        isolated.settings.showMarkdownSource = true
+        _ = makeDesk()
+        XCTAssertTrue(MarkdownStyler.showsSource)
+    }
+
+    func testShowMarkdownSourceReachesTheDailyNote() throws {
+        defer { MarkdownStyler.showsSource = false }
+        try useVault()
+        desk.toggleDailyNote()
+        let daily = try XCTUnwrap(desk.dailyNote)
+        daily.editor.replaceText("- a\n\t- b")
+        XCTAssertNotNil(daily.editor.textStorage.attribute(.mdIndent, at: 4, effectiveRange: nil))
+
+        desk.toggleMarkdownSource()
+
+        XCTAssertNil(daily.editor.textStorage.attribute(.mdIndent, at: 4, effectiveRange: nil))
     }
 
     // MARK: - Daily note
@@ -760,6 +836,19 @@ import XCTest
         XCTAssertEqual(back.bufferedNote.color, .blue)
         XCTAssertEqual(back.labels, ["inbox"])
         XCTAssertFalse(undo.hasPendingOffer)
+    }
+
+    func testTheUndoOfAnEmptyNoteSweepPutsTheCaretInTheBody() throws {
+        let id = desk.makeNote()
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        defer { undo.dismiss() }
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: controller.window))
+        waitForDeferredWork()
+
+        undo.undoLastAction(nil)
+
+        let back = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertTrue(back.window?.firstResponder === back.textView)
     }
 
     func testPressingTheNewNoteChordAgainDiscardsWithoutAToast() throws {

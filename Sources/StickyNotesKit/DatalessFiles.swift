@@ -127,10 +127,11 @@ final class DatalessGuard {
         }
     }
 
-    /// The text of the file at `url`, or nil when it is dataless, missing or not UTF-8.
+    /// The text of the file at `url` without a byte-order mark, or nil when it is dataless,
+    /// missing or not UTF-8.
     func readText(_ url: URL) -> String? {
         guard case let .bytes(data) = read(url) else { return nil }
-        return String(data: data, encoding: .utf8)
+        return UTF8Text.decode(data)
     }
 
     /// Whether a download of `url` was asked for and the file has not been seen

@@ -84,19 +84,14 @@ enum NoteColor: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// How a note sits relative to other apps' windows.
+/// How a note sits relative to other apps' windows. A note file may carry one in
+/// its frontmatter; it is only the first value this Mac uses. From then on the
+/// device layout holds the choice.
 enum NoteFloatLevel: String, Codable, CaseIterable, Sendable {
     /// Above everything — the app's original behavior.
     case floating
     /// Behind other apps, visible with the desktop. Classic Stickies.
     case desktop
-
-    var displayName: String {
-        switch self {
-        case .floating: return "Float Above All"
-        case .desktop:  return "Stick to Desktop"
-        }
-    }
 }
 
 /// What the file's frontmatter holds that the app does not own, and how the
@@ -111,6 +106,8 @@ struct PreservedFrontmatter: Equatable, Sendable {
     /// What the file had for each key the app owns, so a value the app did not
     /// change is written as the file had it.
     var originals: [String: MarkdownFile.Original] = [:]
+    /// The file began with a UTF-8 byte-order mark.
+    var hasByteOrderMark = false
 }
 
 /// Where an older build kept a note's window, in the note's own file. This
@@ -137,11 +134,17 @@ struct Note: Codable, Identifiable, Sendable {
     var floatLevel: NoteFloatLevel
     let createdAt: Date
     var updatedAt: Date
-    var preserved = PreservedFrontmatter()
+    var preserved = PreservedFrontmatter() {
+        didSet { aliases = MarkdownFile.aliases(in: preserved.layout) }
+    }
     /// What the file's retired geometry keys held, when it still has them. Read
     /// to place the note once. Their lines stay in the file as an older build
     /// left them; a later release removes them.
     var legacyPlacement: LegacyPlacement?
+
+    /// Other names for this note in Obsidian's `aliases` property. Read from the
+    /// frontmatter the app carries; it never writes them.
+    private(set) var aliases: [String] = []
 
     /// The same note under another id.
     func with(id newId: UUID) -> Note {

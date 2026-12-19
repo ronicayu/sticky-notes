@@ -45,6 +45,37 @@ import XCTest
         (haystack as NSString).range(of: needle).location
     }
 
+    // MARK: - Lists
+
+    func testListItemsKeepTheBodyLineHeightAndSitCloserTogetherThanParagraphs() throws {
+        let body = MarkdownStyler.bodyParagraphStyle()
+        for source in ["- bullet", "* star", "1. first"] {
+            let storage = styled(source)
+            let style = try XCTUnwrap(storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+                                      source)
+            XCTAssertEqual(style.lineHeightMultiple, body.lineHeightMultiple, source)
+            XCTAssertEqual(style.paragraphSpacing, MarkdownStyler.listParagraphSpacing, source)
+            XCTAssertLessThan(style.paragraphSpacing, body.paragraphSpacing, source)
+            XCTAssertGreaterThan(style.headIndent, CGFloat(0), "the hanging indent was lost: \(source)")
+            XCTAssertEqual(style.firstLineHeadIndent, CGFloat(0), source)
+        }
+    }
+
+    func testListNumbersAndBulletsUseTheSecondaryInkInLightAndDark() throws {
+        let app = NSApplication.shared
+        let original = app.appearance
+        defer { app.appearance = original }
+
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            app.appearance = NSAppearance(named: appearance)
+            for source in ["- bullet", "1. first"] {
+                let storage = styled(source)
+                let ink = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+                XCTAssertEqual(ink, Appearance.secondaryInk, "\(name): \(source)")
+            }
+        }
+    }
+
     // MARK: - Basic inline styling
 
     func testBoldMarkersAreTaggedAndInnerTextIsBold() {

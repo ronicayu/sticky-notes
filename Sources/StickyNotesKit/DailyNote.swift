@@ -11,6 +11,13 @@ struct DailyNoteState: Codable {
     var colorRaw: String
     var visible: Bool
     var collapsed: Bool
+    var floatRaw: String
+    var translucent: Bool
+
+    var level: NoteFloatLevel {
+        get { NoteFloatLevel(rawValue: floatRaw) ?? .floating }
+        set { floatRaw = newValue.rawValue }
+    }
 
     var color: NoteColor {
         get { NoteColor(rawValue: colorRaw) ?? .yellow }
@@ -24,7 +31,9 @@ struct DailyNoteState: Codable {
         height: Double,
         colorRaw: String,
         visible: Bool,
-        collapsed: Bool
+        collapsed: Bool,
+        floatRaw: String = NoteFloatLevel.floating.rawValue,
+        translucent: Bool = false
     ) {
         self.positionX = positionX
         self.positionY = positionY
@@ -33,6 +42,8 @@ struct DailyNoteState: Codable {
         self.colorRaw = colorRaw
         self.visible = visible
         self.collapsed = collapsed
+        self.floatRaw = floatRaw
+        self.translucent = translucent
     }
 
     init(from decoder: Decoder) throws {
@@ -44,6 +55,8 @@ struct DailyNoteState: Codable {
         colorRaw = try c.decode(String.self, forKey: .colorRaw)
         visible = (try? c.decode(Bool.self, forKey: .visible)) ?? false
         collapsed = (try? c.decode(Bool.self, forKey: .collapsed)) ?? false
+        floatRaw = (try? c.decode(String.self, forKey: .floatRaw)) ?? NoteFloatLevel.floating.rawValue
+        translucent = (try? c.decode(Bool.self, forKey: .translucent)) ?? false
     }
 
     static var defaultState: DailyNoteState {
@@ -288,7 +301,7 @@ enum DailyNote {
             guard fm.fileExists(atPath: original.path),
                   let duplicateBody = dataless.readText(duplicate),
                   case let .bytes(originalData) = dataless.read(original),
-                  let originalBody = String(data: originalData, encoding: .utf8)
+                  let originalBody = UTF8Text.decode(originalData)
             else { continue }
             // Folding a copy into the file and trashing it is a write that only the Mac
             // that owns the file's text may make.

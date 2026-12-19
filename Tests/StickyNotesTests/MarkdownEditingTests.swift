@@ -34,16 +34,6 @@ final class MarkdownEditingTests: XCTestCase {
         return before + "[" + inner + "]" + after
     }
 
-    private func indent(_ annotated: String) -> String {
-        let (text, selection) = parse(annotated)
-        return render(MarkdownEditing.indent(text, selection: selection))
-    }
-
-    private func outdent(_ annotated: String) -> String {
-        let (text, selection) = parse(annotated)
-        return render(MarkdownEditing.outdent(text, selection: selection))
-    }
-
     private func wrap(_ annotated: String, _ marker: String) -> String {
         let (text, selection) = parse(annotated)
         return render(MarkdownEditing.toggleWrap(text, selection: selection, marker: marker))
@@ -52,76 +42,6 @@ final class MarkdownEditingTests: XCTestCase {
     private func toggleCheckbox(_ annotated: String) -> String {
         let (text, selection) = parse(annotated)
         return render(MarkdownEditing.toggleCheckbox(text, selection: selection))
-    }
-
-    // MARK: - Indent
-
-    func testIndentAddsOneLevelToTheCurrentLine() {
-        XCTAssertEqual(indent("- item|"), "  - item|")
-    }
-
-    func testIndentMovesTheCaretWithTheText() {
-        XCTAssertEqual(indent("- it|em"), "  - it|em")
-    }
-
-    func testIndentAppliesToEveryLineInASelection() {
-        XCTAssertEqual(indent("[- one\n- two]"), "[  - one\n  - two]")
-    }
-
-    func testIndentIsCumulative() {
-        XCTAssertEqual(indent(indent("- item|")), "    - item|")
-    }
-
-    func testIndentLeavesOtherLinesAlone() {
-        XCTAssertEqual(indent("- one|\n- two"), "  - one|\n- two")
-    }
-
-    // MARK: - Outdent
-
-    func testOutdentRemovesOneLevel() {
-        XCTAssertEqual(outdent("  - item|"), "- item|")
-    }
-
-    func testOutdentOnAnUnindentedLineDoesNothing() {
-        XCTAssertEqual(outdent("- item|"), "- item|")
-    }
-
-    func testOutdentHandlesTabIndentation() {
-        XCTAssertEqual(outdent("\t- item|"), "- item|")
-    }
-
-    func testOutdentHandlesASingleStraySpace() {
-        XCTAssertEqual(outdent(" - item|"), "- item|")
-    }
-
-    func testOutdentAppliesToEveryLineInASelection() {
-        XCTAssertEqual(outdent("[  - one\n  - two]"), "[- one\n- two]")
-    }
-
-    func testIndentThenOutdentRoundTrips() {
-        let original = "- item|"
-        XCTAssertEqual(outdent(indent(original)), original)
-    }
-
-    func testOutdentDoesNotPullTheCaretIntoThePreviousLine() {
-        // Caret at the very start of an unindentable line.
-        XCTAssertEqual(outdent("first\n|- item"), "first\n|- item")
-    }
-
-    // MARK: - List detection
-
-    func testListLinesAreRecognized() {
-        for line in ["- item", "* item", "+ item", "1. item", "  - nested", "\t- tabbed", "12. item"] {
-            let (text, selection) = parse(line + "|")
-            XCTAssertTrue(MarkdownEditing.isListLine(text, selection: selection), "\(line) should be a list line")
-        }
-    }
-
-    func testNonListLinesAreNotRecognized() {
-        for line in ["plain text", "# heading", "1.no space", "-nospace", ""] {
-            let (text, selection) = parse(line + "|")
-            XCTAssertFalse(MarkdownEditing.isListLine(text, selection: selection), "\(line) should not be a list line")
-        }
     }
 
     // MARK: - Emphasis
@@ -175,6 +95,8 @@ final class MarkdownEditingTests: XCTestCase {
 
     func testPlainLineBecomesAnUncheckedTask() {
         XCTAssertEqual(toggleCheckbox("buy milk|"), "- [ ] buy milk|")
+        XCTAssertEqual(toggleCheckbox("# Title|"), "# Title|", "a heading is not made a task")
+        XCTAssertEqual(toggleCheckbox("```\ncode|\n```"), "```\ncode|\n```", "nor is a line of code")
     }
 
     func testBulletBecomesAnUncheckedTask() {
@@ -257,5 +179,47 @@ final class MarkdownEditingTests: XCTestCase {
         let progress = MarkdownEditing.checkboxProgress(in: "- [x] a\n- [x] b")
         XCTAssertEqual(progress?.done, 2)
         XCTAssertEqual(progress?.total, 2)
+    }
+
+    func testProgressIgnoresTasksInsideAFencedBlock() {
+        let progress = MarkdownEditing.checkboxProgress(in: "- [x] real\n```\n- [ ] sample\n```")
+        XCTAssertEqual(progress?.total, 1)
+        XCTAssertEqual(progress?.done, 1)
+    }
+
+    func testProgressCountsStarAndPlusTasks() {
+        XCTAssertEqual(MarkdownEditing.checkboxProgress(in: "* [ ] a\n+ [x] b")?.total, 2)
+    }
+
+    // MARK: - Minimal changes
+
+    func testAnEditChangesOnlyTheRangeThatDiffers() {
+        let edit = MarkdownEditing.Edit(text: "- a\n  - b\n- c", selection: NSRange(location: 0, length: 0))
+        let change = edit.change(from: "- a\n- b\n- c")
+        XCTAssertEqual(change.range, NSRange(location: 4, length: 0))
+        XCTAssertEqual(change.replacement, "  ")
+    }
+
+    func testAnEditThatChangesNothingHasAnEmptyChange() {
+        let edit = MarkdownEditing.Edit(text: "same", selection: NSRange(location: 1, length: 0))
+        let change = edit.change(from: "same")
+        XCTAssertEqual(change.range.length, 0)
+        XCTAssertEqual(change.replacement, "")
+    }
+
+    func testAChangeNeverSplitsASurrogatePair() {
+        let edit = MarkdownEditing.Edit(text: "a😀b", selection: NSRange(location: 0, length: 0))
+        let change = edit.change(from: "a😁b")
+        let old = "a😁b" as NSString
+        let updated = old.replacingCharacters(in: change.range, with: change.replacement)
+        XCTAssertEqual(updated, "a😀b")
+        XCTAssertEqual(change.range, NSRange(location: 1, length: 2))
+    }
+
+    func testTogglingTheBoxChangesOneCharacter() {
+        let text = "- [ ] a\n- [ ] b"
+        let edit = MarkdownEditing.toggleCheckbox(text, selection: NSRange(location: 10, length: 0))
+        XCTAssertEqual(edit.change(from: text).range, NSRange(location: 11, length: 1))
+        XCTAssertEqual(edit.text, "- [ ] a\n- [x] b")
     }
 }

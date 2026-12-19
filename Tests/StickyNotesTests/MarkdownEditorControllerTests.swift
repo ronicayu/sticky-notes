@@ -50,11 +50,11 @@ import XCTest
 
     func testTheDailyEditorIndentsAListItemOnTab() {
         let editor = makeEditor(options: .daily)
-        type("- one", into: editor)
+        type("- one\n- two", into: editor)
 
         XCTAssertTrue(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
 
-        XCTAssertEqual(editor.textView.string, "  - one")
+        XCTAssertEqual(editor.textView.string, "- one\n\t- two")
     }
 
     func testTheDailyEditorOffersTheSlashMenuAndTheFindBar() {
@@ -62,6 +62,183 @@ import XCTest
 
         XCTAssertTrue(MarkdownEditorController.Options.daily.slashMenu)
         XCTAssertTrue(editor.textView.usesFindBar)
+    }
+
+    // MARK: - Return in a list
+
+    private func pressEnter(in editor: MarkdownEditorController, selecting range: NSRange) -> Bool {
+        editor.textView.setSelectedRange(range)
+        return pressEnter(in: editor)
+    }
+
+    func testReturnWithTextSelectedReplacesTheSelectionAndContinuesTheList() {
+        let editor = makeEditor(options: .note)
+        type("- foo bar", into: editor)
+
+        XCTAssertTrue(pressEnter(in: editor, selecting: NSRange(location: 2, length: 3)))
+
+        XCTAssertEqual(editor.textView.string, "- \n-  bar")
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 5, length: 0))
+    }
+
+    func testReturnWithTheWholeItemSelectedLeavesAnEmptyItemNotAnExit() {
+        let editor = makeEditor(options: .note)
+        type("1. one\n2. two", into: editor)
+        let selected = NSRange(location: 3, length: 3)
+
+        XCTAssertTrue(pressEnter(in: editor, selecting: selected))
+
+        XCTAssertEqual(editor.textView.string, "1. \n2. \n3. two")
+    }
+
+    func testReturnAtTheStartOfAnItemInsertsAnEmptyItemAboveAndKeepsTheMarkerWhole() {
+        for (text, caret, expected) in [
+            ("- foo", 0, "- \n- foo"),
+            ("- foo", 1, "- \n- foo"),
+            ("  - foo", 0, "  - \n  - foo"),
+            ("  - foo", 3, "  - \n  - foo"),
+            ("- [ ] foo", 3, "- [ ] \n- [ ] foo"),
+            ("3. foo", 1, "3. \n4. foo")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor, caret: caret)
+
+            XCTAssertTrue(pressEnter(in: editor), text)
+
+            XCTAssertEqual(editor.textView.string, expected, "caret \(caret) in \(text.debugDescription)")
+            let caretLine = (editor.textView.string as NSString).lineRange(
+                for: NSRange(location: editor.textView.selectedRange().location, length: 0))
+            XCTAssertEqual((editor.textView.string as NSString).substring(with: caretLine)
+                .trimmingCharacters(in: .newlines), (expected as NSString).components(separatedBy: "\n")[1],
+                "the caret stays with the item it was in: \(text.debugDescription)")
+        }
+    }
+
+    func testReturnAfterTheMarkerStillSplitsTheItem() {
+        let editor = makeEditor(options: .note)
+        type("- foo", into: editor, caret: 2)
+
+        XCTAssertTrue(pressEnter(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "- \n- foo")
+    }
+
+    func testReturnOnAnEmptyItemLeavesTheListInOneStep() {
+        let editor = makeEditor(options: .note)
+        type("- one\n- ", into: editor)
+
+        XCTAssertTrue(pressEnter(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "- one\n\n")
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 7, length: 0))
+    }
+
+    /// What the text view does with Return, as AppKit runs it: the editor is asked
+    /// first, and a plain newline follows when it declines.
+    private func returnKey(in editor: MarkdownEditorController, selecting range: NSRange) {
+        editor.textView.setSelectedRange(range)
+        if !pressEnter(in: editor) { editor.textView.insertNewline(nil) }
+    }
+
+    func testReturnWithASelectionThatStartsInTheMarkerIsAPlainReturn() {
+        for (text, range, expected) in [
+            ("- foo", NSRange(location: 1, length: 3), "\no"),
+            ("- foo", NSRange(location: 0, length: 5), "\n"),
+            ("- foo", NSRange(location: 0, length: 2), "\nfoo"),
+            ("- a\n- b", NSRange(location: 0, length: 7), "\n"),
+            ("1. a\n2. b", NSRange(location: 1, length: 8), "\n"),
+            ("  - foo", NSRange(location: 0, length: 4), "\nfoo")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor)
+
+            returnKey(in: editor, selecting: range)
+
+            XCTAssertEqual(editor.textView.string, expected, "\(text.debugDescription) selecting \(range)")
+        }
+    }
+
+    func testReturnWithASelectionInsideTheTextStillContinuesTheList() {
+        let editor = makeEditor(options: .note)
+        type("- foo bar", into: editor)
+
+        returnKey(in: editor, selecting: NSRange(location: 2, length: 7))
+
+        XCTAssertEqual(editor.textView.string, "- \n- ")
+    }
+
+    func testReturnOnAnEmptyItemLeavesTheListWhereverTheCaretIs() {
+        for (text, caret, expected) in [
+            ("- ", 0, "\n"),
+            ("- ", 1, "\n"),
+            ("- ", 2, "\n"),
+            ("- [ ] ", 0, "\n"),
+            ("1. ", 1, "\n"),
+            ("- a\n  - ", 4, "- a\n- ")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor, caret: caret)
+
+            if !pressEnter(in: editor) { editor.textView.insertNewline(nil) }
+
+            XCTAssertEqual(editor.textView.string, expected, "caret \(caret) in \(text.debugDescription)")
+        }
+    }
+
+    // MARK: - Input method composition
+
+    private func compose(_ draft: String, in editor: MarkdownEditorController) {
+        let location = editor.textView.selectedRange().location
+        editor.textView.setMarkedText(
+            draft, selectedRange: NSRange(location: (draft as NSString).length, length: 0),
+            replacementRange: NSRange(location: location, length: 0))
+        // A text view in a window reports each composition step like this.
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.textView))
+    }
+
+    func testUnfinishedPinyinIsNotHandedToTheDocument() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+
+        compose("n", in: editor)
+        compose("ni", in: editor)
+
+        XCTAssertTrue(editor.textView.hasMarkedText())
+        XCTAssertEqual(reported, [], "a draft the input method has not committed reached the document")
+    }
+
+    func testCommittedPinyinIsHandedToTheDocumentOnce() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+        compose("ni", in: editor)
+
+        editor.textView.insertText("你", replacementRange: editor.textView.markedRange())
+
+        XCTAssertEqual(reported, ["买你"])
+    }
+
+    func testAcceptingTheDraftAsItStandsHandsItToTheDocument() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+        compose("ni", in: editor)
+
+        editor.textView.unmarkText()
+
+        XCTAssertEqual(reported, ["买ni"], "text the person committed never reached the document")
+    }
+
+    func testADraftThatLooksLikeALabelDoesNotOpenTheLabelList() {
+        let editor = makeEditor("")
+        compose("#wo", in: editor)
+
+        XCTAssertTrue(editor.textView.hasMarkedText())
+        XCTAssertFalse(editor.isShowingLabelCompletion)
     }
 
     // MARK: - Escape
@@ -253,13 +430,13 @@ import XCTest
         }
     }
 
-    func testEnterOnAnEmptyItemEndsTheListAndLeavesTheNewlineToTheTextView() {
+    func testEnterOnAnEmptyItemEndsTheList() {
         let editor = makeEditor()
         type("- milk\n- ", into: editor)
 
-        XCTAssertFalse(pressEnter(in: editor))
+        XCTAssertTrue(pressEnter(in: editor))
 
-        XCTAssertEqual(editor.textView.string, "- milk\n")
+        XCTAssertEqual(editor.textView.string, "- milk\n\n")
     }
 
     func testEnterOutsideAListIsLeftAlone() {
@@ -278,11 +455,11 @@ import XCTest
         XCTAssertFalse(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
     }
 
-    func testTabIndentsAListLineButNotOtherText() {
+    func testTabNestsAListLineUnderTheOneAboveButNotOtherText() {
         let editor = makeEditor()
-        type("- milk", into: editor)
+        type("- milk\n- eggs", into: editor)
         XCTAssertTrue(editor.textView(editor.textView, doCommandBy: #selector(NSResponder.insertTab(_:))))
-        XCTAssertEqual(editor.textView.string, "  - milk")
+        XCTAssertEqual(editor.textView.string, "- milk\n\t- eggs")
 
         let plain = makeEditor()
         type("plain", into: plain)
@@ -320,7 +497,7 @@ import XCTest
     /// task toggles the same way in both.
     func testANoteAndTheDailyNoteToggleATabIndentedTaskIdentically() throws {
         _ = NSApplication.shared
-        let line = "\t- [ ] call back\nnext"
+        let line = "- up\n\t- [ ] call back\nnext"
         var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200))
         note.content = line
         store.save(note)
@@ -334,9 +511,9 @@ import XCTest
         type(line, into: dailyWindow.editor)
 
         for editor in [noteWindow.editor, dailyWindow.editor] {
-            editor.textViewDidToggleCheckbox(at: 3)
-            XCTAssertEqual(editor.textView.string, "\t- [x] call back\nnext")
-            editor.textViewDidToggleCheckbox(at: 3)
+            editor.textViewDidToggleCheckbox(at: 8)
+            XCTAssertEqual(editor.textView.string, "- up\n\t- [x] call back\nnext")
+            editor.textViewDidToggleCheckbox(at: 8)
             XCTAssertEqual(editor.textView.string, line)
         }
     }
@@ -373,5 +550,17 @@ import XCTest
         let size = (editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize
         XCTAssertEqual(size, original + 4)
         XCTAssertEqual((editor.textView.typingAttributes[.font] as? NSFont)?.pointSize, original + 4)
+    }
+
+    func testANotesBodyThatStartsWithARuleIsNotFrontMatter() {
+        let editor = makeEditor("---\n\n- a\n- b\n\n---\n", options: .note)
+        XCTAssertNotNil(editor.textStorage.attribute(.mdBullet, at: 5, effectiveRange: nil), "the list under the rule is a list")
+
+        editor.textView.setSelectedRange(NSRange(location: 12, length: 0))
+        XCTAssertTrue(pressEnter(in: editor))
+        XCTAssertEqual(editor.textView.string, "---\n\n- a\n- b\n- \n\n---\n")
+
+        let file = makeEditor("---\ntitle: x\n---\n\n- a", options: .daily)
+        XCTAssertNil(file.textStorage.attribute(.mdBullet, at: 4, effectiveRange: nil), "front matter is not a list")
     }
 }

@@ -9,6 +9,14 @@ import AppKit
 final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, NoteDragZoneDelegate {
     private let settings: Settings
     private let clock: AppClock
+    private let scheduler: Scheduler
+    /// How long a motion of the given length lasts. Reduce Motion makes every one of
+    /// them instant; the desk and tests replace it.
+    var motionDuration: (TimeInterval) -> TimeInterval = { Appearance.animationDuration($0) }
+    /// How many animations of the window's frame are running.
+    private var frameAnimationDepth = 0
+    private var isHiding = false
+    private var visibilityGeneration = 0
 
     /// Which file today's note is, what it holds, and every save and merge
     /// rule. The window draws it and forwards typing.
@@ -25,6 +33,8 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     private let closeButton: NSButton
     private let collapseButton: NSButton
     private let colorButton: NSButton
+    private let pin = PinControl()
+    private let pinButton: NSButton
     private let versionsButton: NSButton
     private let backgroundView: HoverTrackingView
     /// The Markdown editor this window hosts. Its pasted images go to the same
@@ -35,6 +45,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     private let scrollView: NSScrollView
 
     private var fileWatcher: FileWatcher?
+    private var isHovering = false
 
     /// Height used when expanding back from a collapsed state. Captured at
     /// collapse time, since while collapsed the live window frame is just
@@ -43,18 +54,29 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
     private static let chromeHeight: CGFloat = 26
     private static let collapsedTotalHeight: CGFloat = 26
+    private static let bodyTopGap: CGFloat = 2
+    private static let bodyBottomInset: CGFloat = 8
+
+    /// Smallest height of an expanded daily note: its bar, which has no title row
+    /// or footer, and three lines of body text at the current text size.
+    static var minimumExpandedHeight: CGFloat {
+        chromeHeight + bodyTopGap + 3 * MarkdownStyler.bodyLineHeight()
+            + 2 * MarkdownEditorController.Options.daily.verticalInset + bodyBottomInset
+    }
     private static let placeholder = "Waiting for today's note to download…"
 
     init(settings: Settings, store: NoteStore, clock: AppClock, scheduler: Scheduler = MainScheduler()) {
         self.settings = settings
         self.clock = clock
+        self.scheduler = scheduler
         self.dailyDocument = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         self.state = DailyNote.loadState(settings: settings)
-        self.preCollapseHeight = max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
+        self.state.width = max(state.width, Double(NoteWindow.minimumWidth))
+        self.preCollapseHeight = max(CGFloat(state.height), DailyNoteWindowController.minimumExpandedHeight)
 
         let displayHeight: CGFloat = state.collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
+            : max(CGFloat(state.height), DailyNoteWindowController.minimumExpandedHeight)
         let rawFrame = NSRect(
             x: state.positionX,
             y: state.positionY,
@@ -71,7 +93,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
                 self.preCollapseHeight = frame.size.height
             }
         }
-        let window = NoteWindow(contentRect: frame)
+        let window = NoteWindow(contentRect: frame, nonActivating: settings.nonActivatingNotePanels)
 
         backgroundView = HoverTrackingView(frame: .zero)
         backgroundView.wantsLayer = true
@@ -102,6 +124,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             tooltip: "Change color"
         )
 
+        pinButton = pin.button
         versionsButton = DailyNoteWindowController.makeChromeButton(
             symbol: "arrow.triangle.merge",
             tooltip: "Another version of this note exists. Click to merge it in."
@@ -132,6 +155,14 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         colorButton.setAccessibilityRole(.menuButton)
         colorButton.setAccessibilityLabel("Color")
         colorButton.setAccessibilityValue(state.color.displayName)
+        pin.onToggleFloat = { [weak self] in self.map { $0.setFloatLevel($0.state.level == .floating ? .desktop : .floating) } }
+        pin.onToggleTranslucent = { [weak self] in self.map { $0.setTranslucent(!$0.state.translucent) } }
+        applyWindowPlacement()
+        updateAlpha()
+        backgroundView.onHoverChange = { [weak self] hovering in
+            self?.isHovering = hovering
+            self?.updateAlpha()
+        }
         versionsButton.target = self
         versionsButton.action = #selector(mergeOtherVersions)
         versionsButton.setAccessibilityLabel("Another version of this note exists. Merge it in.")
@@ -199,6 +230,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         backgroundView.addSubview(closeButton)
         backgroundView.addSubview(collapseButton)
         backgroundView.addSubview(colorButton)
+        backgroundView.addSubview(pinButton)
         backgroundView.addSubview(versionsButton)
         backgroundView.addSubview(scrollView)
 
@@ -219,30 +251,35 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             dateLabel.topAnchor.constraint(equalTo: dragZone.topAnchor),
             dateLabel.bottomAnchor.constraint(equalTo: dragZone.bottomAnchor),
 
-            closeButton.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -8),
+            closeButton.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -2),
             closeButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 13),
-            closeButton.heightAnchor.constraint(equalToConstant: 13),
+            closeButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            closeButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            collapseButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+            collapseButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor),
             collapseButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            collapseButton.widthAnchor.constraint(equalToConstant: 13),
-            collapseButton.heightAnchor.constraint(equalToConstant: 13),
+            collapseButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            collapseButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            colorButton.trailingAnchor.constraint(equalTo: collapseButton.leadingAnchor, constant: -8),
+            colorButton.trailingAnchor.constraint(equalTo: collapseButton.leadingAnchor),
             colorButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            colorButton.widthAnchor.constraint(equalToConstant: 13),
-            colorButton.heightAnchor.constraint(equalToConstant: 13),
+            colorButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            colorButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            versionsButton.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor, constant: -8),
+            pinButton.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor),
+            pinButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            pinButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+
+            versionsButton.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor),
             versionsButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
-            versionsButton.widthAnchor.constraint(equalToConstant: 13),
-            versionsButton.heightAnchor.constraint(equalToConstant: 13),
+            versionsButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            versionsButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             scrollView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 6),
             scrollView.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -6),
-            scrollView.topAnchor.constraint(equalTo: dragZone.bottomAnchor, constant: 2),
-            scrollView.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor, constant: -8)
+            scrollView.topAnchor.constraint(equalTo: dragZone.bottomAnchor, constant: DailyNoteWindowController.bodyTopGap),
+            scrollView.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor, constant: -DailyNoteWindowController.bodyBottomInset)
         ])
     }
 
@@ -262,7 +299,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     @objc private func applyAppearanceColors() {
         backgroundView.layer?.backgroundColor = NSColor(hex: state.color.bodyHex)?.cgColor
         dateLabel.textColor = Appearance.chromeInk
-        for button in [closeButton, collapseButton, colorButton] {
+        for button in [closeButton, collapseButton, colorButton, pinButton] {
             button.contentTintColor = Appearance.chromeInk
         }
         editor.applyColors()
@@ -272,7 +309,8 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// drop it. False when the text did not reach disk.
     @discardableResult
     func flushPendingSave() -> Bool {
-        dailyDocument.flush()
+        editor.endComposition()
+        return dailyDocument.flush()
     }
 
     // MARK: - Watching
@@ -317,6 +355,12 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     var color: NoteColor { state.color }
 
     @objc private func showColorMenu() {
+        let menu = makeColorMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4), in: colorButton)
+    }
+
+    /// The colour palette: the colours and nothing else.
+    func makeColorMenu() -> NSMenu {
         let menu = NSMenu()
         for color in NoteColor.allCases {
             let item = NSMenuItem(title: color.displayName, action: #selector(pickColor(_:)), keyEquivalent: "")
@@ -326,7 +370,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             if color == state.color { item.state = .on }
             menu.addItem(item)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4), in: colorButton)
+        return menu
     }
 
     @objc private func pickColor(_ sender: NSMenuItem) {
@@ -341,6 +385,50 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         colorButton.setAccessibilityValue(color.displayName)
         backgroundView.layer?.backgroundColor = NSColor(hex: color.bodyHex)?.cgColor
         DailyNote.saveState(state, settings: settings)
+    }
+
+    /// Float or Desk on this Mac, kept with the window's other per-device state.
+    var floatLevel: NoteFloatLevel { state.level }
+
+    func setFloatLevel(_ level: NoteFloatLevel) {
+        guard level != state.level else { return }
+        state.level = level
+        DailyNote.saveState(state, settings: settings)
+        applyWindowPlacement()
+    }
+
+    var isTranslucent: Bool { state.translucent }
+
+    func setTranslucent(_ translucent: Bool) {
+        guard translucent != state.translucent else { return }
+        state.translucent = translucent
+        DailyNote.saveState(state, settings: settings)
+        updatePinButton()
+        updateAlpha()
+    }
+
+    var placement = WindowPlacement() {
+        didSet { if placement != oldValue { applyWindowPlacement() } }
+    }
+
+    private func updatePinButton() {
+        pin.update(level: state.level, translucent: state.translucent, symbolConfiguration: NoteWindowController.chromeSymbolConfig)
+    }
+
+    private func applyWindowPlacement() {
+        (window as? NoteWindow)?.place(level: state.level, placement)
+        updatePinButton()
+    }
+
+    private func updateAlpha() {
+        guard let window = window, !isHiding else { return }
+        let target = NoteWindow.translucencyAlpha(
+            translucent: state.translucent, engaged: window.isKeyWindow || isHovering
+        )
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Appearance.animationDuration(0.18)
+            window.animator().alphaValue = target
+        }
     }
 
     /// Re-resolve the URL when the user changes the pattern at runtime.
@@ -365,6 +453,10 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     ///   Mac, which is the shape of thing that collides. It also does not take
     ///   key status or activate the app: the person is working in something else.
     func show(userInitiated: Bool = true) {
+        if isHiding {
+            isHiding = false
+            visibilityGeneration += 1
+        }
         // Re-resolve in case the day rolled over while hidden (the
         // belt-and-suspenders companion to the midnight timer and wake
         // observer — covers a reopen that races ahead of either).
@@ -434,6 +526,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         DailyNote.saveState(state, settings: settings)
     }
 
+    /// Re-apply styling after the Show Markdown Source setting changes.
+    func restyleForSource() {
+        editor.restyle()
+    }
+
     /// Re-apply styling after the shared text size changes.
     func restyleForTextSize() {
         editor.applyTextSize()
@@ -458,13 +555,76 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// Move the window to `frame` for the Arrange command. The move is saved
     /// like a drag.
     func setArrangedFrame(_ frame: NSRect, animated: Bool = true) {
-        window?.setFrame(frame, display: true, animate: animated)
+        moveWindow(to: frame, length: animated ? NoteWindowController.moveDuration : 0)
+    }
+
+    /// True while the window eases to a new frame.
+    var isMoving: Bool { frameAnimationDepth > 0 }
+
+    /// Ease the window to `frame` without blocking, unless the person asked for less
+    /// motion or the window is not on screen.
+    private func moveWindow(to frame: NSRect, length: TimeInterval) {
+        guard let window = window else { return }
+        let duration = window.isVisible ? motionDuration(length) : 0
+        guard duration > 0 else {
+            window.setFrame(frame, display: true, animate: false)
+            return
+        }
+        frameAnimationDepth += 1
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(frame, display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.frameAnimationDepth = max(0, self.frameAnimationDepth - 1)
+                if self.frameAnimationDepth == 0 { self.persistChrome() }
+            }
+        })
+    }
+
+    /// Put the note on screen or take it off, fading, as a stored note does.
+    func setShown(_ shown: Bool) {
+        guard let window = window else { return }
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
+        let duration = motionDuration(NoteWindowController.visibilityDuration)
+        if shown {
+            if isHiding {
+                isHiding = false
+                updateAlpha()
+                return
+            }
+            guard !window.isVisible else { return }
+            if duration > 0 { window.alphaValue = 0 }
+            window.orderFront(nil)
+            updateAlpha()
+            return
+        }
+        guard window.isVisible, !isHiding else { return }
+        guard duration > 0 else {
+            window.orderOut(nil)
+            return
+        }
+        isHiding = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 0
+        }
+        _ = scheduler.schedule(after: duration) { [weak self] in
+            guard let self = self, self.isHiding, self.visibilityGeneration == generation else { return }
+            self.isHiding = false
+            self.window?.orderOut(nil)
+            self.updateAlpha()
+        }
     }
 
     /// A collapsed note may be as short as its bar; an expanded one may not.
     private func applyMinimumHeight(collapsed: Bool) {
         guard let window = window else { return }
-        let height = collapsed ? DailyNoteWindowController.collapsedTotalHeight : NoteWindow.minimumExpandedHeight
+        let height = collapsed ? DailyNoteWindowController.collapsedTotalHeight : DailyNoteWindowController.minimumExpandedHeight
         window.minSize = NSSize(width: NoteWindow.minimumWidth, height: height)
         window.contentMinSize = NSSize(width: NoteWindow.minimumWidth, height: height)
     }
@@ -485,16 +645,12 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         var frame = window.frame
         let target: CGFloat = collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : max(preCollapseHeight, NoteWindow.minimumExpandedHeight)
+            : max(preCollapseHeight, DailyNoteWindowController.minimumExpandedHeight)
         // Keep the top edge anchored so a collapse pulls the bottom up
         // rather than the title sliding off-screen.
         frame.origin.y += frame.size.height - target
         frame.size.height = target
-        if animated {
-            window.animator().setFrame(frame, display: true)
-        } else {
-            window.setFrame(frame, display: true)
-        }
+        moveWindow(to: frame, length: animated ? NoteWindowController.moveDuration : 0)
     }
 
     /// Hide and remember it, so neither the next store change nor the next
@@ -512,8 +668,12 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
     // MARK: - NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) { persistChrome() }
+    func windowDidMove(_ notification: Notification) {
+        guard frameAnimationDepth == 0 else { return }
+        persistChrome()
+    }
     func windowDidResize(_ notification: Notification) {
+        guard frameAnimationDepth == 0 else { return }
         if state.collapsed {
             // Don't overwrite `state.height` (the expanded height) with the
             // collapsed strip's height — only persist position changes.
@@ -527,7 +687,15 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         }
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        placement.raisedWhileKey = true
+        updateAlpha()
+    }
+
     func windowDidResignKey(_ notification: Notification) {
+        placement.raisedWhileKey = false
+        updateAlpha()
+        editor.endComposition()
         dailyDocument.blur()
     }
 }

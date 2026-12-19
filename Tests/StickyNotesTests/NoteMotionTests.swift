@@ -202,4 +202,240 @@ import XCTest
         XCTAssertTrue(back.window?.isVisible == true)
         XCTAssertNotNil(store.loadNote(id: id))
     }
+
+    // MARK: - Collapse, expand, show, hide and arrange
+
+    /// Every length the desk is asked to animate, in the order asked.
+    private final class Asked: @unchecked Sendable { var lengths: [TimeInterval] = [] }
+
+    /// Records the nominal lengths and plays them in 30 ms, so a real animation
+    /// runs and ends within the test.
+    private func recordMotion() -> Asked {
+        let asked = Asked()
+        desk.motionDuration = { asked.lengths.append($0); return $0 > 0 ? 0.03 : 0 }
+        return asked
+    }
+
+    private func settle(_ controller: NoteWindowController) {
+        let deadline = Date().addingTimeInterval(2)
+        while controller.isMoving, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertFalse(controller.isMoving, "the animation never ended")
+    }
+
+    func testCollapseAndExpandEaseOverEighteenHundredthsAndTheLayoutIsRecordedAtOnce() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        let asked = recordMotion()
+
+        controller.toggleCollapse()
+        XCTAssertTrue(asked.lengths.contains(0.18))
+        XCTAssertTrue(controller.isMoving)
+        XCTAssertEqual(desk.layout.layout(for: controller.noteId)?.collapsed, true)
+        settle(controller)
+        XCTAssertEqual(window.frame.height, NoteWindowController.collapsedHeight)
+
+        controller.toggleCollapse()
+        let recorded = try XCTUnwrap(desk.layout.layout(for: controller.noteId))
+        XCTAssertFalse(recorded.collapsed)
+        settle(controller)
+        XCTAssertEqual(window.frame.height, CGFloat(recorded.height))
+        XCTAssertEqual(window.frame.minY, CGFloat(recorded.y), accuracy: 1)
+    }
+
+    func testAnExpandedNoteWhoseTextDoesNotFitMovesOnceToItsFittedHeight() throws {
+        let controller = try seedAndOpen("Long")
+        let window = try XCTUnwrap(controller.window)
+        controller.replaceBody(range: NSRange(location: 0, length: 4), with: (1...30).map { "line \($0)" }.joined(separator: "\n"))
+        scheduler.advance(by: 0)
+        _ = recordMotion()
+        controller.toggleCollapse()
+        settle(controller)
+
+        controller.toggleCollapse()
+        let fitted = ceil(controller.heightFittingText)
+        let recorded = try XCTUnwrap(desk.layout.layout(for: controller.noteId))
+        XCTAssertEqual(CGFloat(recorded.height), fitted, "the layout holds another height than the window moves to")
+        scheduler.advance(by: 0)
+        settle(controller)
+
+        XCTAssertEqual(window.frame.height, fitted)
+        XCTAssertEqual(window.frame.minY, CGFloat(recorded.y), accuracy: 1)
+        XCTAssertEqual(CGFloat(try XCTUnwrap(desk.layout.layout(for: controller.noteId)).height), fitted)
+    }
+
+    func testAToggleDuringTheAnimationKeepsTheHeightThePersonChose() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        desk.layout.update(controller.noteId) { $0.height = 400; $0.sizedByHand = true }
+        let top = window.frame.maxY
+        var frame = window.frame
+        frame.size.height = 400
+        frame.origin.y = top - 400
+        window.setFrame(frame, display: false)
+        controller.isPersonDraggingOrResizing = { true }
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+        controller.isPersonDraggingOrResizing = nil
+        _ = recordMotion()
+
+        controller.toggleCollapse()
+        controller.toggleCollapse()
+        controller.toggleCollapse()
+        controller.toggleCollapse()
+        settle(controller)
+
+        XCTAssertEqual(CGFloat(try XCTUnwrap(desk.layout.layout(for: controller.noteId)).height), 400)
+        XCTAssertEqual(window.frame.height, 400 as CGFloat)
+        XCTAssertEqual(window.frame.maxY, top)
+    }
+
+    func testTheFramesOfAnAnimationAreNeverTakenForAResizeByHand() throws {
+        _ = recordMotion()
+        let controller = try seedAndOpen()
+        controller.isPersonDraggingOrResizing = { true }
+        controller.toggleCollapse()
+        settle(controller)
+        controller.toggleCollapse()
+        settle(controller)
+        XCTAssertTrue(controller.followsText)
+        XCTAssertEqual(desk.layout.layout(for: controller.noteId)?.sizedByHand, false)
+    }
+
+    func testCollapseIsInstantUnderReduceMotion() throws {
+        noMotion()
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+
+        controller.toggleCollapse()
+
+        XCTAssertEqual(window.frame.height, NoteWindowController.collapsedHeight)
+        XCTAssertFalse(controller.isMoving)
+        XCTAssertEqual(scheduler.pendingCount, 0, "something was left to wait for")
+    }
+
+    func testTheFramesOnTheWayOfACollapseAreNotRecordedAsTheNotesPlace() throws {
+        _ = recordMotion()
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        controller.toggleCollapse()
+        let recorded = try XCTUnwrap(desk.layout.layout(for: controller.noteId))
+
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: window))
+
+        XCTAssertEqual(desk.layout.layout(for: controller.noteId), recorded)
+        settle(controller)
+    }
+
+    func testHidingFadesForOneHundredTwentyMillisecondsBeforeTheWindowGoesAway() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        let asked = recordMotion()
+        XCTAssertTrue(window.isVisible)
+
+        desk.toggleHideAll()
+
+        XCTAssertTrue(asked.lengths.contains(0.12))
+        XCTAssertTrue(window.isVisible, "the note vanished with no fade")
+        scheduler.advance(by: 0.029)
+        XCTAssertTrue(window.isVisible, "the fade ended early")
+        scheduler.advance(by: 0.002)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNotNil(controller.window)
+    }
+
+    func testShowingAgainDuringTheFadeKeepsTheNoteOnScreenAtItsRestingOpacity() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        _ = recordMotion()
+
+        desk.toggleHideAll()
+        desk.toggleHideAll()
+        scheduler.advance(by: 0.5)
+
+        XCTAssertTrue(window.isVisible)
+        let deadline = Date().addingTimeInterval(2)
+        while window.alphaValue < 0.69, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertGreaterThanOrEqual(window.alphaValue, 0.69 as CGFloat)
+    }
+
+    func testAWindowBroughtBackByAnotherPathDuringTheFadeIsNotOrderedOut() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        _ = recordMotion()
+
+        desk.toggleHideAll()
+        window.makeKeyAndOrderFront(nil)
+        scheduler.advance(by: 0.5)
+
+        XCTAssertTrue(window.isVisible, "the pending fade ordered the window out after it was brought back")
+    }
+
+    func testAHiddenNoteComesBackAndTheFadeCompletesToItsRestingOpacity() throws {
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+        _ = recordMotion()
+        desk.toggleHideAll()
+        scheduler.advance(by: 0.2)
+        XCTAssertFalse(window.isVisible)
+
+        desk.toggleHideAll()
+        XCTAssertTrue(window.isVisible)
+        let deadline = Date().addingTimeInterval(2)
+        while window.alphaValue < 0.69, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertGreaterThanOrEqual(window.alphaValue, 0.69 as CGFloat)
+    }
+
+    func testHidingIsInstantUnderReduceMotion() throws {
+        noMotion()
+        let controller = try seedAndOpen()
+        let window = try XCTUnwrap(controller.window)
+
+        desk.toggleHideAll()
+
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        desk.toggleHideAll()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertGreaterThanOrEqual(window.alphaValue, 0.69 as CGFloat)
+    }
+
+    func testArrangeEasesOverEighteenHundredthsAndRecordsTheEndFramesAtOnce() throws {
+        let first = try seedAndOpen("A")
+        let second = try seedAndOpen("B")
+        let asked = recordMotion()
+
+        desk.arrangeGrid()
+
+        XCTAssertEqual(asked.lengths.filter { $0 == 0.18 }.count, 2)
+        for controller in [first, second] {
+            let target = try XCTUnwrap(desk.layout.layout(for: controller.noteId))
+            controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: controller.window))
+            XCTAssertEqual(desk.layout.layout(for: controller.noteId), target, "a frame on the way was recorded")
+            settle(controller)
+            XCTAssertEqual(CGFloat(target.x), controller.window?.frame.minX)
+            XCTAssertEqual(CGFloat(target.y), controller.window?.frame.minY)
+        }
+    }
+
+    func testArrangeIsInstantUnderReduceMotion() throws {
+        noMotion()
+        let first = try seedAndOpen("A")
+        let second = try seedAndOpen("B")
+
+        desk.arrangeGrid()
+
+        for controller in [first, second] {
+            let target = try XCTUnwrap(desk.layout.layout(for: controller.noteId))
+            let frame = try XCTUnwrap(controller.window?.frame)
+            XCTAssertEqual(CGFloat(target.x), frame.minX)
+            XCTAssertEqual(CGFloat(target.y), frame.minY)
+        }
+        XCTAssertEqual(scheduler.pendingCount, 0)
+    }
 }

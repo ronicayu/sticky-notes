@@ -77,17 +77,20 @@ final class LabelCompletionPanel: NSPanel {
     enum Item {
         case existing(String)
         case create(String)
+        /// The name of a note, offered after `[[`.
+        case link(String)
 
         var displayLabel: String {
             switch self {
             case .existing(let name): return "#\(name)"
             case .create(let name):   return "Create #\(name)"
+            case .link(let name):     return name
             }
         }
 
         var labelName: String {
             switch self {
-            case .existing(let name), .create(let name): return name
+            case .existing(let name), .create(let name), .link(let name): return name
             }
         }
     }
@@ -236,7 +239,7 @@ extension LabelCompletionPanel: NSTableViewDataSource, NSTableViewDelegate {
         let item = items[row]
         cell.textField?.stringValue = item.displayLabel
         switch item {
-        case .existing: cell.textField?.textColor = NSColor.labelColor
+        case .existing, .link: cell.textField?.textColor = NSColor.labelColor
         case .create:   cell.textField?.textColor = NSColor.secondaryLabelColor
         }
         return cell

@@ -2542,8 +2542,12 @@ final class NoteStore {
     }
 
     private func note(from data: Data, at url: URL, aliased: Bool = true) -> Note? {
-        guard var note = String(data: data, encoding: .utf8).flatMap({
-            parseMarkdown($0, fallbackId: idFromFilename(url) ?? stableId(for: url))
+        // Decoding drops a byte-order mark, so it is put back in front of the text for the
+        // parser, which keeps it apart from the note and writes it back.
+        guard var note = UTF8Text.decode(data).flatMap({
+            parseMarkdown(
+                (data.starts(with: Self.byteOrderMarkBytes) ? "\u{FEFF}" : "") + $0,
+                fallbackId: idFromFilename(url) ?? stableId(for: url))
         }) else { return nil }
         if aliased, !duplicateAliases.isEmpty {
             let key = fileKey(url)
@@ -2947,11 +2951,11 @@ final class NoteStore {
     /// else, if the file is still what was read.
     private func reassignId(of url: URL, expecting snapshot: NoteSnapshot, to newId: UUID) -> Bool {
         guard let data = try? Data(contentsOf: url), Fingerprint(of: data) == snapshot.fingerprint,
-              let text = String(data: data, encoding: .utf8) else { return false }
+              let text = UTF8Text.decode(data) else { return false }
         guard let rewritten = MarkdownFile.replacingValue(ofKey: "id", in: text, with: newId.uuidString) else {
             return false
         }
-        let updated = Data(rewritten.utf8)
+        let updated = Data((data.starts(with: Self.byteOrderMarkBytes) ? Self.byteOrderMarkBytes : []) + Array(rewritten.utf8))
         do {
             try updated.write(to: url, options: .atomic)
         } catch {
@@ -2975,7 +2979,6 @@ final class NoteStore {
             && back.title == note.title
             && back.content == note.content
             && back.color == note.color
-            && back.floatLevel == note.floatLevel
             && back.labels == labels
             && seconds(back.createdAt) == seconds(note.createdAt)
             && seconds(back.updatedAt) == seconds(note.updatedAt)
@@ -3028,7 +3031,8 @@ final class NoteStore {
     /// `carryingLegacyPlacement` writes them for a note converted from JSON that
     /// no file has them for yet, so the position is not lost in the conversion.
     private func renderMarkdown(_ note: Note, carryingLegacyPlacement: Bool = false) -> String {
-        let carryingLegacyPlacement = carryingLegacyPlacement && Self.legacyValues(in: note.preserved.layout).isEmpty
+        let carryingLegacyPlacement = carryingLegacyPlacement
+            && Self.legacyValues(in: note.preserved.layout).keys.allSatisfy { !Self.legacyPlacementKeys.contains($0) }
         let labelsField = "[" + note.labels.joined(separator: ", ") + "]"
         var frontmatter: [(String, String)] = [
             ("id", note.id.uuidString),
@@ -3049,14 +3053,16 @@ final class NoteStore {
         if carryingLegacyPlacement, let placement = note.legacyPlacement {
             frontmatter.append(("collapsed", placement.collapsed ? "true" : "false"))
         }
+        if carryingLegacyPlacement {
+            frontmatter.append(("float", note.floatLevel.rawValue))
+        }
         frontmatter += [
-            ("float", note.floatLevel.rawValue),
             ("created", unreadableDate("created", of: note) ?? iso8601.string(from: note.createdAt)),
             ("updated", unreadableDate("updated", of: note) ?? iso8601.string(from: note.updatedAt))
         ]
         let document = MarkdownFile.Document(
             frontmatter: frontmatter, body: note.content, layout: note.preserved.layout,
-            originals: note.preserved.originals
+            originals: note.preserved.originals, hasByteOrderMark: note.preserved.hasByteOrderMark
         )
         return MarkdownFile.serialize(
             document, forceQuoteKeys: ["title"], blockListKeys: note.preserved.labelsAsBlock ? ["labels"] : []
@@ -3075,14 +3081,19 @@ final class NoteStore {
 
     /// The keys the app reads and writes itself. Any other key in a note's
     /// frontmatter is carried through as it was; see `PreservedFrontmatter`.
-    /// `positionX`, `positionY` and `collapsed` are not owned: the app no longer
-    /// writes them, so the lines an older build left stay in the file untouched
-    /// (a later release removes them), and `legacyValues` reads them from there.
+    /// `positionX`, `positionY`, `collapsed` and `float` are not owned: the app no
+    /// longer writes them, so the lines an older build left stay in the file
+    /// untouched (a later release removes them), and `legacyValues` reads them
+    /// from there. `float` is only the first level a Mac gives a note it has no
+    /// layout for.
+    static let byteOrderMarkBytes = UTF8Text.byteOrderMark
+
     private static let ownedFrontmatterKeys: Set<String> = [
-        "id", "title", "color", "labels", "width", "height", "float", "created", "updated"
+        "id", "title", "color", "labels", "width", "height", "created", "updated"
     ]
 
     private static let legacyPlacementKeys: Set<String> = ["positionX", "positionY", "collapsed"]
+    private static let retiredKeys = legacyPlacementKeys.union(["float"])
 
     /// The values of the retired window keys among the lines the file has that
     /// the app does not own. The first line of each key counts.
@@ -3090,7 +3101,7 @@ final class NoteStore {
         var values: [String: String] = [:]
         for case let .verbatim(text) in layout {
             let line = text.components(separatedBy: "\n")[0]
-            guard let key = MarkdownFile.topLevelKey(of: line), legacyPlacementKeys.contains(key),
+            guard let key = MarkdownFile.topLevelKey(of: line), retiredKeys.contains(key),
                   values[key] == nil, let colon = line.firstIndex(of: ":") else { continue }
             var value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
             if value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote {
@@ -3115,7 +3126,7 @@ final class NoteStore {
         }
         let width = Double(doc.value(for: "width") ?? "") ?? 240
         let height = Double(doc.value(for: "height") ?? "") ?? 200
-        let floatLevel = doc.value(for: "float").flatMap(NoteFloatLevel.init(rawValue:)) ?? .floating
+        let floatLevel = legacy["float"].flatMap(NoteFloatLevel.init(rawValue:)) ?? .floating
         let createdAt = doc.value(for: "created").flatMap(iso8601.date(from:)) ?? clock.now()
         let updatedAt = doc.value(for: "updated").flatMap(iso8601.date(from:)) ?? createdAt
         var note = Note(
@@ -3131,7 +3142,8 @@ final class NoteStore {
             updatedAt: updatedAt
         )
         note.preserved = PreservedFrontmatter(
-            layout: doc.layout, labelsAsBlock: doc.blockListKeys.contains("labels"), originals: doc.originals
+            layout: doc.layout, labelsAsBlock: doc.blockListKeys.contains("labels"), originals: doc.originals,
+            hasByteOrderMark: doc.hasByteOrderMark
         )
         note.legacyPlacement = legacyPlacement
         return note

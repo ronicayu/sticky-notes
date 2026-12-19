@@ -160,12 +160,40 @@ import XCTest
         XCTAssertTrue(bar.isHidden, "an expanded note should not expose the collapsed bar")
     }
 
-    func testTheCollapsedBarSaysUntitledAndTaskProgressInWords() throws {
-        let controller = try open("", content: "- [x] a\n- [ ] b")
+    func testTheCollapsedBarSaysTaskProgressInWords() throws {
+        let controller = try open("Plan", content: "- [x] a\n- [ ] b")
         controller.toggleCollapse()
         let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
 
-        XCTAssertEqual(bar.accessibilityLabel(), "Untitled, 1 of 2 tasks done, collapsed note, press to expand")
+        XCTAssertEqual(bar.accessibilityLabel(), "Plan, 1 of 2 tasks done, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarOfAnUntitledNoteShowsItsFirstLine() throws {
+        let controller = try open("", content: "\n  buy milk\nand eggs")
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "buy milk, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarOfAnEmptyUntitledNoteSaysUntitled() throws {
+        let controller = try open("", content: "")
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "Untitled, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarFollowsTheBodyWhileTheNoteHasNoTitle() throws {
+        let controller = try open("", content: "first")
+        controller.toggleCollapse()
+        controller.toggleCollapse()
+        controller.textView.string = "second line"
+        controller.editor.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.textView))
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "second line, collapsed note, press to expand")
     }
 
     func testTheDailyNoteTitleIsPlainText() {
@@ -202,10 +230,10 @@ import XCTest
 
     // MARK: - Chrome buttons
 
-    /// The colour menu also holds the float level, so the hover text names both.
-    func testTheColorButtonTooltipNamesTheFloatLevelToo() throws {
-        let color = try button(labelled: "Color and float level", in: try open())
-        XCTAssertEqual(color.toolTip, "Color and float level")
+    /// The colour menu holds only colours; the float level has its own pin button.
+    func testTheColorButtonTooltipNamesOnlyTheColor() throws {
+        let color = try button(labelled: "Color", in: try open())
+        XCTAssertEqual(color.toolTip, "Color")
     }
 
     func testTheChromeButtonsSayWhatTheyDoAndTheColorButtonSaysTheColor() throws {
@@ -216,7 +244,7 @@ import XCTest
         controller.toggleCollapse()
         XCTAssertEqual(expand.accessibilityLabel(), "Expand note")
 
-        let color = try button(labelled: "Color and float level", in: controller)
+        let color = try button(labelled: "Color", in: controller)
         XCTAssertEqual(color.accessibilityRole(), .menuButton)
         XCTAssertEqual(color.accessibilityValue() as? String, controller.color.displayName)
         controller.setColor(.blue)
@@ -224,6 +252,34 @@ import XCTest
 
         XCTAssertEqual(try button(labelled: "Labels", in: controller).accessibilityRole(), .menuButton)
         XCTAssertEqual(try button(labelled: "Archive note", in: controller).accessibilityRole(), .button)
+    }
+
+    func testEveryChromeButtonHasAHitAreaOfAtLeast24PointsInsideItsParent() throws {
+        let controller = try open(labels: ["work"])
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        for label in ["Collapse note", "Color", "Float on Top", "Archive note", "Labels"] {
+            let button = try button(labelled: label, in: controller)
+            let parent = try XCTUnwrap(button.superview)
+            // Clicks reach a button only where it overlaps its parent.
+            let reachable = button.frame.intersection(parent.bounds)
+            XCTAssertGreaterThanOrEqual(reachable.width, CGFloat(24), label)
+            XCTAssertGreaterThanOrEqual(reachable.height, CGFloat(24), label)
+        }
+    }
+
+    func testTheArchiveButtonShowsAnArchiveBoxNotATrashCan() throws {
+        let archive = try button(labelled: "Archive note", in: try open())
+        XCTAssertEqual(archive.toolTip, "Archive")
+
+        func picture(_ symbol: String) throws -> Data {
+            let image = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NoteWindowController.chromeSymbolConfig))
+            return try XCTUnwrap(image.tiffRepresentation)
+        }
+        let shown = try XCTUnwrap(archive.image?.tiffRepresentation)
+        XCTAssertEqual(shown, try picture("archivebox"))
+        XCTAssertNotEqual(shown, try picture("trash"))
     }
 
     // MARK: - Resize grip

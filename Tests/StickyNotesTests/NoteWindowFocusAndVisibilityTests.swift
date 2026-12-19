@@ -28,6 +28,7 @@ import XCTest
             recovery: RecoveryFiles(settings: isolated.settings, store: store, clock: clock),
             scheduler: TestScheduler(clock: clock)
         )
+        desk.motionDuration = { _ in 0 }
         activations = 0
         desk.activateApp = { [unowned self] in activations += 1 }
     }
@@ -68,6 +69,25 @@ import XCTest
         let done = expectation(description: "main queue drained")
         DispatchQueue.main.async { done.fulfill() }
         wait(for: [done], timeout: 5)
+    }
+
+    // MARK: - Opacity when the system refuses to activate the app
+
+    private func waitForAlpha(of window: NSWindow, toReach target: CGFloat) {
+        let deadline = Date().addingTimeInterval(3)
+        while window.alphaValue != target, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+
+    func testANoteTheDeskActivatesIsNotLeftDimmedWhenTheAppNeverBecomesActive() throws {
+        let id = desk.makeNote(text: "typing")
+        let window = try XCTUnwrap(desk.windowControllers[id]?.window)
+        XCTAssertEqual(activations, 1)
+
+        waitForAlpha(of: window, toReach: 1)
+
+        XCTAssertEqual(window.alphaValue, CGFloat(1), "an expanded note stayed at the dimmed opacity")
     }
 
     // MARK: - A note does not vanish under the person

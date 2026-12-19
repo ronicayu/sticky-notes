@@ -69,11 +69,26 @@ enum NoteSearch {
         if !title.isEmpty, let score = fuzzyScore(query: trimmed, in: title) {
             return NoteMatch(note: note, score: Tier.title + score, excerpt: title)
         }
+        if let aliasHit = aliasMatch(note, query: trimmed) { return aliasHit }
         if let labelHit = labelMatch(note, query: trimmed) { return labelHit }
         return bodyMatch(note, query: trimmed)
     }
 
     // MARK: - Per-field matching
+
+    /// An alias is another title for the note, so it matches in the title tier,
+    /// just under a hit on the title itself.
+    private static func aliasMatch(_ note: Note, query: String) -> NoteMatch? {
+        var best: NoteMatch?
+        for alias in note.aliases {
+            guard let score = fuzzyScore(query: query, in: alias) else { continue }
+            let total = Tier.title - 100 + score
+            if best == nil || total > best!.score {
+                best = NoteMatch(note: note, score: total, excerpt: alias)
+            }
+        }
+        return best
+    }
 
     private static func labelMatch(_ note: Note, query: String) -> NoteMatch? {
         var best: NoteMatch?
@@ -176,6 +191,37 @@ enum NoteSearch {
         guard !body.isEmpty else { return "" }
         let first = body.split(whereSeparator: \.isNewline).first.map(String.init) ?? body
         return String(first.prefix(200))
+    }
+
+    /// What a collapsed note shows when it has no title: its first line with the Markdown
+    /// markers taken off. Search and link lookups keep using `summary(of:)`.
+    static func barSummary(of note: Note) -> String {
+        let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        for line in note.content.split(whereSeparator: \.isNewline) {
+            let stripped = strippingMarkers(String(line))
+            if !stripped.isEmpty { return String(stripped.prefix(200)) }
+        }
+        return ""
+    }
+
+    private static let leadingMarkers = try? NSRegularExpression(
+        pattern: #"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)?"#)
+    private static let inlineMarkers = try? NSRegularExpression(
+        pattern: #"\*\*|__|~~|`|(?<![\w*])\*(?=\S)|(?<=\S)\*(?![\w*])|(?<!\w)_(?=\S)|(?<=\S)_(?!\w)"#)
+    private static let links = try? NSRegularExpression(pattern: #"!?\[\[([^\]|]*\|)?([^\]]*)\]\]|!?\[([^\]]*)\]\([^)]*\)"#)
+
+    private static func strippingMarkers(_ line: String) -> String {
+        var text = line
+        func run(_ regex: NSRegularExpression?, _ template: String) {
+            guard let regex = regex else { return }
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+        }
+        run(leadingMarkers, "")
+        run(links, "$2$3")
+        run(inlineMarkers, "")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func line(at index: Int, in text: String) -> String {

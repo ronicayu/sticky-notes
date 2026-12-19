@@ -88,6 +88,7 @@ import XCTest
 
     func testTheMenuListsTheStickiesShortcuts() throws {
         let expected: [(String, String, NSEvent.ModifierFlags)] = [
+            ("Actions…", "k", .command),
             ("Find in Note", "f", .command),
             ("Labels…", "l", [.command, .option]),
             ("Merge Other Versions", "", .command),
@@ -95,7 +96,9 @@ import XCTest
             ("Green", "4", .command), ("Blue", "5", .command), ("Purple", "6", .command),
             ("Gray", "7", .command),
             ("Float on Top", "f", [.command, .option]),
+            ("Translucent", "t", [.command, .option]),
             ("Collapse", "m", .command),
+            ("Fit to Text", "", .command),
             ("Archive", "w", .command),
             ("Next Note", "`", .command),
             ("Previous Note", "~", [.command, .shift])
@@ -139,6 +142,7 @@ import XCTest
         let controller = openNote()
         keyNote = controller
         XCTAssertFalse(controller.isShowingOtherVersions)
+        XCTAssertEqual(controller.versionsMarkerWidth, 0 as CGFloat, "a hidden marker takes no room from the label chips")
         let versions = try giveOtherVersion(to: controller)
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
         let before = try Data(contentsOf: file)
@@ -146,6 +150,7 @@ import XCTest
         store.resolveConflicts()
 
         XCTAssertTrue(controller.isShowingOtherVersions, "the marker is not shown")
+        XCTAssertEqual(controller.versionsMarkerWidth, NoteWindowController.chromeHitSize)
         XCTAssertEqual(try Data(contentsOf: file), before, "the sweep wrote")
         menu.update()
         XCTAssertTrue(try item("Merge Other Versions").isEnabled)
@@ -155,6 +160,7 @@ import XCTest
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("from the other Mac"))
         XCTAssertEqual(versions.resolved(), 1)
         XCTAssertFalse(controller.isShowingOtherVersions, "the marker stays after the merge")
+        XCTAssertEqual(controller.versionsMarkerWidth, 0 as CGFloat)
         menu.update()
         XCTAssertFalse(try item("Merge Other Versions").isEnabled)
     }
@@ -239,10 +245,22 @@ import XCTest
     func testEveryItemIsDisabledWhenNoNoteIsKey() {
         keyNote = nil
         menu.update()
-        for item in menu.items where !item.isSeparatorItem {
+        for item in menu.items where !item.isSeparatorItem && item.title != "Actions…" {
             XCTAssertFalse(item.isEnabled, "\(item.title) is enabled with no key note")
             XCTAssertEqual(item.state, .off, item.title)
         }
+    }
+
+    /// The palette has app commands that need no note, so it opens from anywhere.
+    func testTheActionsItemIsEnabledWithNoKeyNoteAndOpensThePalette() throws {
+        var opened = 0
+        let own = NoteMenu(keyNote: { nil }, showActions: { opened += 1 })
+        let ownMenu = own.makeMenu()
+        ownMenu.update()
+        let actions = try XCTUnwrap(ownMenu.items.first { $0.title == "Actions…" })
+        XCTAssertTrue(actions.isEnabled)
+        ownMenu.performActionForItem(at: try XCTUnwrap(ownMenu.items.firstIndex(of: actions)))
+        XCTAssertEqual(opened, 1)
     }
 
     func testItemsAreEnabledForAKeyNoteAndCheckTheCurrentColourFloatLevelAndCollapse() throws {
@@ -352,8 +370,25 @@ import XCTest
         try perform("Float on Top")
         XCTAssertEqual(controller.floatLevel, .floating)
         XCTAssertEqual(try XCTUnwrap(controller.window).level, .floating)
-        XCTAssertTrue(controller.flushPendingSave())
-        XCTAssertEqual(try XCTUnwrap(store.loadNote(id: controller.noteId)).floatLevel, .floating)
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.level, .floating)
+    }
+
+    func testTranslucentTogglesTheNoteAndChecksItsMenuItem() throws {
+        let controller = openNote()
+        keyNote = controller
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .off)
+
+        try perform("Translucent")
+        XCTAssertTrue(controller.isTranslucent)
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.translucent, true)
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .on)
+
+        try perform("Translucent")
+        XCTAssertFalse(controller.isTranslucent)
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .off)
     }
 
     func testFindShowsTheFindBarOverTheBody() throws {

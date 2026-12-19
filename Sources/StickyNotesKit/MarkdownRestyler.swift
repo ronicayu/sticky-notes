@@ -1,17 +1,21 @@
 import AppKit
 
-/// Keeps one text storage styled while it is edited, restyling only the
-/// paragraphs an edit touched.
+/// Keeps one text storage styled while it is edited, restyling only the chunks
+/// an edit touched.
 ///
-/// Everything `MarkdownStyler` draws sits inside one paragraph, the text between
-/// blank lines. After a single edit the paragraph it landed in, and the one on
-/// each side, are styled again and the rest is left as it was. A full restyle is
-/// the fallback whenever the edit could change how text elsewhere is read:
+/// `MarkdownBlocks` cuts a note into chunks: a paragraph, a fenced block, a table, or
+/// a top-level list item with everything nested in it. What `MarkdownStyler` draws
+/// sits inside one chunk. After a single edit the chunk it landed in, and the one on
+/// each side, are styled again and the rest is left as it was, so a keystroke in a
+/// 3,000-item checklist restyles three items. A full restyle is the fallback
+/// whenever the edit could change how text elsewhere is read:
 ///
-/// - a fenced code block or an HTML block that can run over blank lines is in the
-///   text now, or was before the edit;
-/// - a paragraph in the slice starts with a space or tab, so it may continue a
-///   list item opened in an earlier paragraph (or be indented code);
+/// - an HTML block that can run over blank lines is in the text now, or was before the edit;
+/// - a fence inside a list item, or an item indented four columns with no list open, is in
+///   the text now or was: the block model and the Markdown parser may read those differently,
+///   and a part read without its surroundings could differ from the whole;
+/// - a fence or the front matter moved, which changes how the lines far from the edit
+///   are read;
 /// - the restyler has not seen this storage styled yet.
 ///
 /// The result is attribute for attribute what `MarkdownStyler.apply(to:)` gives
@@ -24,12 +28,24 @@ import AppKit
     /// Whether the text, as last styled, had a block that reads across blank lines.
     /// Nil until the first full restyle.
     private var hadSpanningBlocks: Bool?
+    /// Where the chunks were, and what each line was, when the text was last styled. An edit
+    /// can split a chunk into several, and the lines that left the edit's chunk have to be
+    /// styled again as the chunks they have become.
+    private var chunkStarts: [Int] = []
+    private var scanStates: [UInt8] = []
+    private var knownLength = -1
+    /// False for a note's body, which never starts with front matter.
+    var allowsFrontmatter = true
+    private var styledWithSource = MarkdownStyler.showsSource
 
     /// Restyle all of `storage`. Returns the range whose attributes were rewritten.
     @discardableResult
     func restyleAll(_ storage: NSTextStorage) -> NSRange {
-        MarkdownStyler.apply(to: storage)
-        hadSpanningBlocks = Self.hasSpanningBlocks(storage.string as NSString)
+        MarkdownStyler.apply(to: storage, atStartOfDocument: allowsFrontmatter)
+        let blocks = MarkdownBlocks(storage.string, allowsFrontmatter: allowsFrontmatter)
+        hadSpanningBlocks = Self.hasSpanningBlocks(storage.string as NSString) || blocks.hasAmbiguousBlocks
+        remember(blocks)
+        styledWithSource = MarkdownStyler.showsSource
         fullCount += 1
         return NSRange(location: 0, length: storage.length)
     }
@@ -41,21 +57,78 @@ import AppKit
     @discardableResult
     func restyle(_ storage: NSTextStorage, edited editedRange: NSRange, changeInLength: Int) -> NSRange {
         let text = storage.string as NSString
-        let spanning = Self.hasSpanningBlocks(text)
-        guard storage.length > 0, hadSpanningBlocks == false, !spanning,
-              editedRange.location >= 0, NSMaxRange(editedRange) <= text.length,
-              let slice = Self.slice(of: text, around: editedRange),
-              slice.length < text.length, !Self.hasIndentedParagraph(in: text, range: slice)
+        guard storage.length > 0, hadSpanningBlocks == false, styledWithSource == MarkdownStyler.showsSource,
+              !Self.hasSpanningBlocks(text),
+              editedRange.location >= 0, NSMaxRange(editedRange) <= text.length
         else {
             return restyleAll(storage)
         }
+        let blocks = MarkdownBlocks(text, allowsFrontmatter: allowsFrontmatter)
+        guard !blocks.hasAmbiguousBlocks else { return restyleAll(storage) }
+        let slice = styledRange(for: blocks, edited: editedRange, changeInLength: changeInLength, length: text.length)
+        guard let slice = slice, slice.length < text.length else { return restyleAll(storage) }
 
         let sliceStorage = NSTextStorage(string: text.substring(with: slice))
-        MarkdownStyler.apply(to: sliceStorage)
+        MarkdownStyler.apply(to: sliceStorage, atStartOfDocument: allowsFrontmatter && slice.location == 0)
         Self.copyAttributes(from: sliceStorage, into: storage, at: slice.location)
         Self.moveScopes(in: storage, after: NSMaxRange(slice), by: changeInLength)
+        remember(blocks)
         incrementalCount += 1
         return slice
+    }
+
+    private func remember(_ blocks: MarkdownBlocks) {
+        chunkStarts = blocks.chunkStarts
+        scanStates = blocks.scanStates
+        knownLength = blocks.length
+    }
+
+    /// The chunk holding `range` and the one on each side, from the chunks found when the text
+    /// was last styled. Nil when the text has changed since, so that the caller scans it.
+    func chunkRange(around range: NSRange, length: Int) -> NSRange? {
+        guard length == knownLength, !chunkStarts.isEmpty else { return nil }
+        let first = chunkStarts.lastIndex(where: { $0 <= min(range.location, length) }) ?? 0
+        let last = chunkStarts.lastIndex(where: { $0 <= min(max(range.location, NSMaxRange(range)), length) }) ?? first
+        let start = chunkStarts[max(0, first - 1)]
+        let end = last + 2 < chunkStarts.count ? chunkStarts[last + 2] : length
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// The text to style again: the chunks around the edit, and the chunks that were around it
+    /// before, wherever their lines are now. Nil when the lines outside it
+    /// are not read as they were, so that only a full restyle is right.
+    private func styledRange(
+        for blocks: MarkdownBlocks, edited: NSRange, changeInLength: Int, length: Int
+    ) -> NSRange? {
+        let around = blocks.chunkRange(around: edited)
+        var low = around.location
+        var high = NSMaxRange(around)
+
+        let oldLength = length - changeInLength
+        let oldEditEnd = min(max(edited.location, edited.location + edited.length - changeInLength), oldLength)
+        // The chunks on each side of the one the edit was in are read with it, as they are now.
+        if let held = chunkStarts.lastIndex(where: { $0 <= min(edited.location, oldLength) }) {
+            low = min(low, chunkStarts[max(0, held - 1)])
+        }
+        let next = chunkStarts.firstIndex(where: { $0 > oldEditEnd })
+        let oldHigh = next.flatMap { $0 + 1 < chunkStarts.count ? chunkStarts[$0 + 1] : nil } ?? oldLength
+        high = max(high, oldHigh + changeInLength)
+        low = blocks.chunkStart(atOrBefore: low)
+        high = blocks.chunkStart(atOrAfter: min(high, length))
+
+        let lines = blocks.lines
+        let firstLine = blocks.lineIndex(at: low)
+        let lastLine = high >= length ? lines.count - 1 : blocks.lineIndex(at: high) - 1
+        let states = blocks.scanStates
+        let lineDelta = states.count - scanStates.count
+        for index in 0..<firstLine where index >= scanStates.count || scanStates[index] != states[index] { return nil }
+        if lastLine + 1 < states.count {
+            for index in (lastLine + 1)..<states.count {
+                let old = index - lineDelta
+                if old < 0 || old >= scanStates.count || scanStates[old] != states[index] { return nil }
+            }
+        }
+        return NSRange(location: low, length: high - low)
     }
 
     // MARK: - Copying
@@ -94,171 +167,41 @@ import AppKit
 
     // MARK: - What can reach across blank lines
 
-    /// True when the text holds a fenced code block marker, an HTML block that
-    /// ends at something other than a blank line, or a carriage return that is
-    /// not part of a Windows line break. Such text is always restyled whole.
+    /// True when the text holds an HTML block that ends at something other than a
+    /// blank line, or a carriage return that is not part of a Windows line break.
+    /// Such text is always restyled whole.
+    /// A tag at the start of a line opens an HTML block, which runs to the next blank line and
+    /// swallows list markers inside it, so the lines after it depend on it.
+    private static func startsHTMLTag(_ characters: [unichar], at index: Int) -> Bool {
+        let next = characters[index + 1]
+        let isLetter = (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A)
+        guard isLetter || next == 0x2F else { return false }
+        var back = index
+        while back > 0, characters[back - 1] == 0x20 || characters[back - 1] == 0x09 { back -= 1 }
+        return back == 0 || characters[back - 1] == 0x0A || characters[back - 1] == 0x0D
+    }
+
     static func hasSpanningBlocks(_ text: NSString) -> Bool {
-        let whole = NSRange(location: 0, length: text.length)
-        for marker in ["```", "~~~"] where text.range(of: marker, options: .literal).location != NSNotFound {
-            return true
-        }
-        var carriageReturn = text.range(of: "\r", options: .literal)
-        while carriageReturn.location != NSNotFound {
-            let after = carriageReturn.location + 1
-            if after >= text.length || text.character(at: after) != newline { return true }
-            carriageReturn = text.range(of: "\r", options: .literal, range: NSRange(location: after, length: text.length - after))
-        }
-        var search = whole
-        while true {
-            let found = text.range(of: "<", options: .literal, range: search)
-            guard found.location != NSNotFound else { return false }
-            let tail = NSRange(location: found.location + 1, length: min(10, text.length - found.location - 1))
-            let following = text.substring(with: tail).lowercased()
-            if following.hasPrefix("!") || following.hasPrefix("?") || following.hasPrefix("pre")
-                || following.hasPrefix("script") || following.hasPrefix("style") || following.hasPrefix("textarea") {
-                return true
-            }
-            let next = found.location + 1
-            search = NSRange(location: next, length: text.length - next)
-        }
-    }
-
-    // MARK: - Paragraphs
-
-    private static let tab = unichar(UInt8(ascii: "\t"))
-    private static let space = unichar(UInt8(ascii: " "))
-    private static let newline = unichar(UInt8(ascii: "\n"))
-    private static let carriageReturn = unichar(UInt8(ascii: "\r"))
-
-    /// Where the line that holds `location` starts. Only `\n` and `\r` end a line:
-    /// that is what Markdown does, and `NSString` also splits at U+2028 and U+0085.
-    static func lineStart(in text: NSString, at location: Int) -> Int {
-        var start = min(max(location, 0), text.length)
-        while start > 0 {
-            let before = text.character(at: start - 1)
-            if before == newline || before == carriageReturn { break }
-            start -= 1
-        }
-        return start
-    }
-
-    /// The start of the line after the one starting at `start`, and whether that
-    /// line holds nothing but spaces and tabs.
-    private static func line(in text: NSString, at start: Int) -> (next: Int, blank: Bool) {
-        var index = start
-        var blank = true
-        while index < text.length {
-            let char = text.character(at: index)
-            if char == newline {
-                return (index + 1, blank)
-            }
-            if char == carriageReturn {
-                let next = index + 1 < text.length && text.character(at: index + 1) == newline ? index + 2 : index + 1
-                return (next, blank)
-            }
-            if char != space && char != tab { blank = false }
-            index += 1
-        }
-        return (text.length, blank)
-    }
-
-    private static func previousLineStart(in text: NSString, before start: Int) -> Int? {
-        guard start > 0 else { return nil }
-        var terminator = start - 1
-        if text.character(at: terminator) == newline, terminator > 0, text.character(at: terminator - 1) == carriageReturn {
-            terminator -= 1
-        }
-        return lineStart(in: text, at: terminator)
-    }
-
-    private static func isBlank(in text: NSString, lineAt start: Int) -> Bool {
-        line(in: text, at: start).blank
-    }
-
-    /// Start of the paragraph that ends just before the line at `start`: skips
-    /// the blank lines above it, then the lines of the paragraph. Nil at the top.
-    private static func paragraphStart(above start: Int, in text: NSString) -> Int? {
-        var cursor = start
-        var found: Int?
-        while let previous = previousLineStart(in: text, before: cursor) {
-            let blank = isBlank(in: text, lineAt: previous)
-            if found != nil && blank { break }
-            if !blank { found = previous }
-            cursor = previous
-        }
-        return found
-    }
-
-    /// End of the paragraph that starts at or below the line at `start`: skips
-    /// blank lines, then takes the lines of the paragraph. The end is just after
-    /// its last line break.
-    private static func paragraphEnd(below start: Int, in text: NSString) -> Int? {
-        var cursor = start
-        var foundEnd: Int?
-        while cursor < text.length {
-            let (next, blank) = line(in: text, at: cursor)
-            if foundEnd != nil && blank { break }
-            if !blank { foundEnd = next }
-            cursor = next
-        }
-        return foundEnd
-    }
-
-    /// The paragraphs of `text`: runs of lines that are not blank, each with its
-    /// line breaks.
-    static func paragraphRanges(in text: NSString) -> [NSRange] {
-        var result: [NSRange] = []
-        var start: Int?
-        var cursor = 0
-        while cursor < text.length {
-            let (next, blank) = line(in: text, at: cursor)
-            if blank {
-                if let begin = start {
-                    result.append(NSRange(location: begin, length: cursor - begin))
-                    start = nil
+        let count = text.length
+        var characters = [unichar](repeating: 0, count: count)
+        text.getCharacters(&characters, range: NSRange(location: 0, length: count))
+        let prefixes: [[unichar]] = ["!", "?", "pre", "script", "style", "textarea"].map { Array($0.utf16) }
+        for index in 0..<count {
+            let unit = characters[index]
+            if unit == 0x0D {
+                if index + 1 >= count || characters[index + 1] != 0x0A { return true }
+            } else if unit == 0x3C {
+                if index + 1 < count, startsHTMLTag(characters, at: index) { return true }
+                for prefix in prefixes where index + 1 + prefix.count <= count {
+                    var matches = true
+                    for (offset, expected) in prefix.enumerated() {
+                        var actual = characters[index + 1 + offset]
+                        if actual >= 0x41 && actual <= 0x5A { actual += 0x20 }
+                        if actual != expected { matches = false; break }
+                    }
+                    if matches { return true }
                 }
-            } else if start == nil {
-                start = cursor
             }
-            cursor = next
-        }
-        if let begin = start { result.append(NSRange(location: begin, length: text.length - begin)) }
-        return result
-    }
-
-    /// The whole lines to restyle for an edit: the paragraphs the edit touched and
-    /// one on each side. Nil when the text has no such paragraph to restyle.
-    static func slice(of text: NSString, around edit: NSRange) -> NSRange? {
-        guard text.length > 0 else { return nil }
-        var low = lineStart(in: text, at: min(edit.location, text.length - 1))
-        if !isBlank(in: text, lineAt: low) {
-            while let previous = previousLineStart(in: text, before: low), !isBlank(in: text, lineAt: previous) {
-                low = previous
-            }
-        }
-        if let above = paragraphStart(above: low, in: text) { low = above }
-        // Include what follows the edit, and the blank lines between it and the
-        // paragraph below.
-        var high = lineStart(in: text, at: min(NSMaxRange(edit), text.length - 1))
-        for _ in 0..<2 {
-            if let end = paragraphEnd(below: high, in: text) { high = end }
-        }
-        high = max(high, NSMaxRange(edit))
-        return NSRange(location: low, length: min(text.length, high) - low)
-    }
-
-    /// True when some paragraph in `range` starts with a space or a tab.
-    private static func hasIndentedParagraph(in text: NSString, range: NSRange) -> Bool {
-        var cursor = range.location
-        var previousBlank = true
-        while cursor < NSMaxRange(range) {
-            let (next, blank) = line(in: text, at: cursor)
-            if previousBlank && !blank {
-                let first = text.character(at: cursor)
-                if first == space || first == tab { return true }
-            }
-            previousBlank = blank
-            cursor = next
         }
         return false
     }

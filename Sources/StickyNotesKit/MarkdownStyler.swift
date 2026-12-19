@@ -10,6 +10,31 @@ extension NSAttributedString.Key {
 
     /// Set on glyph ranges that the layout manager should collapse to zero width.
     static let mdHidden = NSAttributedString.Key("mdHidden")
+
+    /// The leading whitespace of a list line. It is drawn as the paragraph's indent
+    /// instead, so it is collapsed whatever the caret is doing.
+    static let mdIndent = NSAttributedString.Key("mdIndent")
+
+    /// A list bullet written as `-`, `*` or `+`, which the layout manager draws as `•`.
+    static let mdBullet = NSAttributedString.Key("mdBullet")
+
+    /// Text the caret never stops inside: a list line's hidden indent, and its marker with
+    /// the checkbox and the spaces after it. The value tells the two apart, so that the two
+    /// runs stay two runs.
+    static let mdAtomic = NSAttributedString.Key("mdAtomic")
+
+    /// Lines of a code block, which the layout manager draws a tinted block behind.
+    static let mdCodeBlock = NSAttributedString.Key("mdCodeBlock")
+
+    /// A line of a quote; the value is how many quotes deep it is. The layout manager draws a bar
+    /// for each level.
+    static let mdQuoteDepth = NSAttributedString.Key("mdQuoteDepth")
+
+    /// A horizontal rule: its text is hidden while the caret is elsewhere, and a line is drawn.
+    static let mdRule = NSAttributedString.Key("mdRule")
+
+    /// The text of a code span, which the layout manager draws a rounded tint behind.
+    static let mdInlineCode = NSAttributedString.Key("mdInlineCode")
 }
 
 /// The range of the element a marker belongs to. A class so that restyling one
@@ -45,9 +70,30 @@ enum MarkdownStyler {
     /// `AppDelegate` sets it from its `Settings` at launch and on every change.
     static var baseFontSize: CGFloat = Settings.defaultBodyFontSize
 
+    /// Whether every note shows its Markdown as plain source: no hidden markers, no `•`,
+    /// no drawn checkboxes. Fonts, colours and heading sizes stay. `AppDelegate` sets it from
+    /// `Settings` at launch and on every change.
+    static var showsSource = false
+
+    /// How far each level of a list moves in, in points.
+    static let listIndentPerDepth: CGFloat = 20
+
     /// Spacing that keeps multi-line notes from reading as a wall of text.
     static let lineHeightMultiple: CGFloat = 1.14
     static let paragraphSpacing: CGFloat = 4
+
+    /// Chinese, Japanese and Korean text is set at full em height with no ascenders to open it up,
+    /// so a line of it needs more room than a line of Latin text.
+    static let cjkLineHeightMultiple: CGFloat = 1.35
+
+    /// Space between the items of a list, which read as one block.
+    static let listParagraphSpacing: CGFloat = 2
+
+    /// Height of one line of body text as the editor lays it out.
+    static func bodyLineHeight() -> CGFloat {
+        let font = NSFont.systemFont(ofSize: baseFontSize)
+        return ceil(NSLayoutManager().defaultLineHeight(for: font) * lineHeightMultiple)
+    }
 
     static func bodyParagraphStyle() -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -66,13 +112,13 @@ enum MarkdownStyler {
             : NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1.0)
     }
 
-    fileprivate static var markerColor: NSColor {
+    static var markerColor: NSColor {
         Appearance.isDark
             ? NSColor.white.withAlphaComponent(0.35)
             : NSColor.black.withAlphaComponent(0.28)
     }
-    fileprivate static var bodyColor: NSColor { bodyTextColor }
-    fileprivate static var codeColor: NSColor {
+    static var bodyColor: NSColor { bodyTextColor }
+    static var codeColor: NSColor {
         Appearance.isDark
             ? NSColor(srgbRed: 0.95, green: 0.68, blue: 0.82, alpha: 1.0)
             : NSColor(srgbRed: 0.42, green: 0.18, blue: 0.32, alpha: 1.0)
@@ -86,8 +132,9 @@ enum MarkdownStyler {
     }
 
     /// Storage-level entry point. Split out from `apply(to:)` so styling can be
-    /// exercised without a view hierarchy.
-    static func apply(to storage: NSTextStorage) {
+    /// exercised without a view hierarchy. `atStartOfDocument` is false for text that
+    /// was cut from the middle of a note, which cannot start with front matter.
+    static func apply(to storage: NSTextStorage, atStartOfDocument: Bool = true) {
         let full = NSRange(location: 0, length: storage.length)
         guard full.length > 0 else { return }
 
@@ -101,39 +148,36 @@ enum MarkdownStyler {
             .paragraphStyle: bodyParagraphStyle()
         ], range: full)
 
-        let source = storage.string
+        let blocks = MarkdownBlocks(storage.string, allowsFrontmatter: atStartOfDocument)
+        // Headings, code and tables are styled first, so that the emphasis the parser finds in
+        // them is added to their fonts rather than replaced by them.
+        applyBlocks(blocks, to: storage)
+        // Front matter is data, not prose: the parser reads a blank page there.
+        let source = blocks.maskingVerbatimBlocks(in: storage.string)
         let document = Document(parsing: source)
-        let table = LineOffsetTable(source)
+        let table = LineOffsetTable(source, blocks: blocks)
         var visitor = StylingVisitor(
             storage: storage, source: source as NSString, table: table,
             baseFontSize: baseFontSize, baseFont: baseFont(),
             markerColor: markerColor, bodyColor: bodyTextColor,
-            linkColor: linkColor, codeColor: codeColor
-        )
+            linkColor: linkColor, codeColor: codeColor,
+            bodyParagraphStyle: bodyParagraphStyle(), drawsSpanTint: !showsSource)
         visitor.visit(document)
 
-        // Checkbox lines: tag the "- [ ] " / "- [x] " prefix so the editor can
-        // hide the source markdown and overlay-draw a real checkbox. Kept as a
-        // regex pass — it has app-specific kerning + foreground-clear semantics
-        // that don't belong in the AST walk.
-        applyCheckboxes(in: storage, full: full)
+        applyLists(blocks, to: storage)
+        applyCallouts(blocks, to: storage)
+        applyLineHeights(blocks, to: storage)
 
         // Bare URLs aren't links to CommonMark without the autolink extension,
         // but people type them constantly. Detect them separately, skipping
         // anything the AST already turned into a link.
-        applyBareURLs(in: storage, full: full)
+        applyBareURLs(in: storage, blocks: blocks)
         applyWikiLinks(in: storage, full: full)
     }
 
     // Compiled once: building them per keystroke was a large share of a restyle.
     private static let wikiLinkRegex = try? NSRegularExpression(pattern: #"\[\[([^\[\]\n]+)\]\]"#)
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    private static let checkboxRegex = try? NSRegularExpression(
-        // `\s` also matches a newline, which let a match span two
-        // lines and paint the user\'s text invisible.
-        pattern: #"^[ \t]*-[ \t]\[([ xX])\](?:[ \t]|$)"#,
-        options: [.anchorsMatchLines]
-    )
 
     /// `[[Some Note]]` — Obsidian's link syntax, which CommonMark sees as
     /// nested bracket text. Encoded as a `stickynotes-wiki:` URL so the click
@@ -169,14 +213,14 @@ enum MarkdownStyler {
         }
     }
 
-    /// Looked for one paragraph at a time. Run over the whole text, the detector
+    /// Looked for one chunk at a time. Run over the whole text, the detector
     /// can answer differently depending on what else is in it: one odd address
-    /// with a backtick in it made it report no links at all. A paragraph on its own
-    /// gives the same answer in a full restyle and in a restyle of a few paragraphs.
-    private static func applyBareURLs(in storage: NSTextStorage, full: NSRange) {
+    /// with a backtick in it made it report no links at all. A chunk on its own
+    /// gives the same answer in a full restyle and in a restyle of a few chunks.
+    private static func applyBareURLs(in storage: NSTextStorage, blocks: MarkdownBlocks) {
         guard let detector = linkDetector else { return }
         let text = storage.string as NSString
-        for paragraph in MarkdownRestyler.paragraphRanges(in: text) {
+        for paragraph in blocks.chunkRanges() {
             let chunk = text.substring(with: paragraph)
             for match in detector.matches(in: chunk, range: NSRange(location: 0, length: (chunk as NSString).length)) {
                 guard let url = match.url else { continue }
@@ -197,75 +241,184 @@ enum MarkdownStyler {
     /// Sets/removes `mdHidden` on the tagged marker ranges based on whether the
     /// caret/selection currently sits inside the marker's scope. `range` limits
     /// the work to the text whose answer may have changed; nil means all of it.
-    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) {
+    @discardableResult
+    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) -> Bool {
         let full = NSRange(location: 0, length: storage.length)
         let scanned = range.map { NSIntersectionRange($0, full) } ?? full
-        guard scanned.length > 0 else { return }
+        guard scanned.length > 0 else { return false }
+
+        var desired: [NSRange] = []
+        if !showsSource {
+            storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
+                guard let scope = (value as? MarkerScope)?.range else { return }
+                if !selectionTouches(scope: scope, selection: selection) { desired.append(markerRange) }
+            }
+        }
+        var current: [NSRange] = []
+        storage.enumerateAttribute(.mdHidden, in: scanned, options: []) { value, hiddenRange, _ in
+            if value != nil { current.append(hiddenRange) }
+        }
+        // Writing an attribute, even the one already there, makes the layout manager look at
+        // the text again, so a caret move that hides nothing new must not write.
+        if merged(desired) == merged(current) { return false }
 
         storage.beginEditing()
         defer { storage.endEditing() }
-
         storage.removeAttribute(.mdHidden, range: scanned)
+        for hidden in desired { storage.addAttribute(.mdHidden, value: true, range: hidden) }
+        return true
+    }
 
-        storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
-            guard let scope = (value as? MarkerScope)?.range else { return }
-            if !selectionTouches(scope: scope, selection: selection) {
-                storage.addAttribute(.mdHidden, value: true, range: markerRange)
+    private static func merged(_ ranges: [NSRange]) -> [NSRange] {
+        var result: [NSRange] = []
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            if let last = result.last, NSMaxRange(last) >= range.location {
+                result[result.count - 1].length = max(NSMaxRange(last), NSMaxRange(range)) - last.location
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+
+    /// A caret in the element, or a selection that lies wholly in it, shows its markers. A
+    /// selection that only reaches into it, such as one dragged across several elements, does not.
+    static func selectionTouches(scope: NSRange, selection: NSRange) -> Bool {
+        let selStart = selection.location
+        let selEnd = selection.location + selection.length
+        let scopeEnd = scope.location + scope.length
+        return selStart >= scope.location && selEnd <= scopeEnd
+    }
+
+    // MARK: - Lists
+
+    /// What a list line looks like: where its marker and its text sit, from the depth and
+    /// markers the block records hold. The indent is drawn as the paragraph's indent and its
+    /// characters collapse; the text of a wrapped line hangs under the text of its item; a
+    /// task's `- [ ] ` is painted clear so the box drawn over it is what is seen.
+    private static func applyLists(_ blocks: MarkdownBlocks, to storage: NSTextStorage) {
+        let font = baseFont()
+        let digitsFont = NSFont.monospacedDigitSystemFont(ofSize: baseFontSize, weight: .regular)
+        let source = storage.string as NSString
+        let plain = showsSource
+        var widths: [String: CGFloat] = [:]
+        func width(_ text: String, in font: NSFont) -> CGFloat {
+            let key = font.fontName + "\u{0}" + text
+            if let known = widths[key] { return known }
+            let measured = (text as NSString).size(withAttributes: [.font: font]).width
+            widths[key] = measured
+            return measured
+        }
+        let spaceWidth = width(" ", in: font)
+        var contentIndent: [Int: CGFloat] = [:]
+
+        func style(first: CGFloat, hanging: CGFloat) -> NSParagraphStyle {
+            let style = (bodyParagraphStyle().mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.firstLineHeadIndent = first
+            style.headIndent = hanging
+            style.paragraphSpacing = listParagraphSpacing
+            return style
+        }
+
+        for (index, line) in blocks.lines.enumerated() {
+            if line.isContinuation, line.kind == .paragraph, let parent = line.parent, let hanging = contentIndent[parent] {
+                if !plain {
+                    storage.addAttribute(.paragraphStyle, value: style(first: hanging, hanging: hanging), range: line.fullRange)
+                    if line.indent.length > 0 {
+                        storage.addAttribute(.mdIndent, value: true, range: line.indent)
+                        storage.addAttribute(.mdAtomic, value: 1, range: line.indent)
+                    }
+                }
+                continue
+            }
+            guard line.isListItem, let marker = line.marker else { continue }
+            let unitText = NSRange(location: marker.location, length: line.contentStart - marker.location)
+            storage.addAttribute(.foregroundColor, value: Appearance.secondaryInk, range: NSRange(location: marker.location, length: marker.length))
+            if plain { continue }
+
+            let first = CGFloat(line.depth) * listIndentPerDepth
+            let gap = CGFloat(max(1, line.contentStart - NSMaxRange(marker))) * spaceWidth
+            var advance: CGFloat
+            switch line.kind {
+            case _ where line.isTask:
+                var prefix = source.substring(with: unitText)
+                if let box = line.checkbox {
+                    prefix = (prefix as NSString).replacingCharacters(
+                        in: NSRange(location: box.location + 1 - marker.location, length: 1), with: " ")
+                }
+                if line.kind == .ordered {
+                    // The number stays; only the box and the spaces after it are painted over.
+                    storage.addAttribute(.font, value: digitsFont, range: marker)
+                    advance = width(source.substring(with: marker), in: digitsFont)
+                        + width((prefix as NSString).substring(from: marker.length), in: font)
+                } else {
+                    advance = width(prefix, in: font)
+                }
+            case .ordered:
+                storage.addAttribute(.font, value: digitsFont, range: marker)
+                advance = width(source.substring(with: marker), in: digitsFont) + gap
+            default:
+                storage.addAttribute(.mdBullet, value: true, range: marker)
+                advance = width("\u{2022}", in: font) + gap
+            }
+            contentIndent[index] = first + advance
+            storage.addAttribute(.paragraphStyle, value: style(first: first, hanging: first + advance), range: line.fullRange)
+            if line.indent.length > 0 {
+                storage.addAttribute(.mdIndent, value: true, range: line.indent)
+                storage.addAttribute(.mdAtomic, value: 1, range: line.indent)
+            }
+            // Spaces after the first are text the person can put the caret in.
+            let atomic = line.checkbox != nil || line.contentStart == NSMaxRange(marker)
+                ? unitText : NSRange(location: marker.location, length: marker.length + 1)
+            storage.addAttribute(.mdAtomic, value: 2, range: atomic)
+            if let box = line.checkbox {
+                let painted = line.kind == .ordered
+                    ? NSRange(location: box.location, length: line.contentStart - box.location) : unitText
+                applyCheckbox(box, in: line, unit: painted, to: storage, font: font)
+            }
+            if line.isChecked { dimText(of: line, in: storage) }
+        }
+    }
+
+    /// A finished task reads quieter than an open one. Only text that has the plain body ink
+    /// changes; links, code and markers keep their own colours.
+    private static func dimText(of line: MarkdownBlocks.Line, in storage: NSTextStorage) {
+        let range = line.contentRange
+        guard range.length > 0 else { return }
+        let body = bodyColor
+        let quiet = Appearance.secondaryInk
+        storage.enumerateAttribute(.foregroundColor, in: range, options: []) { value, run, _ in
+            if (value as? NSColor)?.isEqual(body) == true {
+                storage.addAttribute(.foregroundColor, value: quiet, range: run)
             }
         }
     }
 
-    private static func selectionTouches(scope: NSRange, selection: NSRange) -> Bool {
-        let selStart = selection.location
-        let selEnd = selection.location + selection.length
-        let scopeEnd = scope.location + scope.length
-        return selStart <= scopeEnd && selEnd >= scope.location
-    }
-
-    // MARK: - Checkboxes
-
-    private static func applyCheckboxes(in storage: NSTextStorage, full: NSRange) {
-        guard let regex = checkboxRegex else { return }
-
-        let plain = storage.string
-        let nsstring = plain as NSString
-        let matches = regex.matches(in: plain, range: full)
-
-        // The bracket char ("x"/"X" or " ") has different glyph widths in
-        // SF, so checked vs unchecked markers normally consume different
-        // horizontal space — making body text after them visually
-        // misaligned. Compensate with negative kerning on the wider char.
-        let attrFont = baseFont()
-        let xWidth = ("x" as NSString).size(withAttributes: [.font: attrFont]).width
-        let spaceWidth = (" " as NSString).size(withAttributes: [.font: attrFont]).width
+    /// Tag the `- [ ] ` or `- [x] ` prefix so the editor hides the source and overlay-draws a
+    /// real checkbox over it.
+    private static func applyCheckbox(
+        _ box: NSRange, in line: MarkdownBlocks.Line, unit: NSRange, to storage: NSTextStorage, font: NSFont
+    ) {
+        // The bracket char ("x" or " ") has different glyph widths in SF, so checked and
+        // unchecked markers would take different horizontal space and the text after them
+        // would not line up. Negative kerning on the wider char makes them match.
+        let xWidth = ("x" as NSString).size(withAttributes: [.font: font]).width
+        let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
         let widthDelta = xWidth - spaceWidth
 
-        for match in matches {
-            let bracketRange = match.range(at: 1)
-            let bracket = nsstring.substring(with: bracketRange)
-            let isChecked = bracket.lowercased() == "x"
-
-            // Only the run matters to readers; the length keeps the value free of
-            // positions, which move when text is typed before it.
-            storage.addAttribute(.checkboxRange, value: NSValue(range: NSRange(location: 0, length: match.range.length)), range: match.range)
-            storage.addAttribute(.checkboxChecked, value: isChecked, range: match.range)
-            // Make the markdown source itself invisible (still counted in
-            // layout for natural width). The TodoTextView paints a real
-            // checkbox over the same span.
-            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: match.range)
-
-            // Compress the trailing kern of "x" so its effective width
-            // matches a literal space — keeps body text aligned across
-            // checked/unchecked rows.
-            if isChecked && widthDelta > 0 {
-                storage.addAttribute(.kern, value: -widthDelta, range: bracketRange)
-            }
+        // Only the run matters to readers; the length keeps the value free of positions,
+        // which move when text is typed before it.
+        storage.addAttribute(.checkboxRange, value: NSValue(range: NSRange(location: 0, length: unit.length)), range: unit)
+        storage.addAttribute(.checkboxChecked, value: line.isChecked, range: unit)
+        storage.addAttribute(.foregroundColor, value: NSColor.clear, range: unit)
+        if line.isChecked && widthDelta > 0 {
+            storage.addAttribute(.kern, value: -widthDelta, range: NSRange(location: box.location + 1, length: 1))
         }
     }
 
     // MARK: - Fonts
 
-    fileprivate static func baseFont() -> NSFont {
+    static func baseFont() -> NSFont {
         NSFont.systemFont(ofSize: baseFontSize)
     }
 
@@ -302,7 +455,7 @@ private struct LineOffsetTable {
     /// line's bounds are empty.
     private let paragraphBounds: [Range<Int>]
 
-    init(_ source: String) {
+    init(_ source: String, blocks: MarkdownBlocks) {
         self.source = source
         let scalars = source.unicodeScalars
         var u8: [Int] = [0, 0]
@@ -342,7 +495,9 @@ private struct LineOffsetTable {
                 continue
             }
             var last = line
-            while last + 1 < u16.count && !blankLines[last + 1] { last += 1 }
+            while last + 1 < u16.count && !blankLines[last + 1] && !(last < blocks.lines.count && blocks.lines[last].startsChunk) {
+                last += 1
+            }
             let end = last + 1 < u16.count ? u16[last + 1] : u16Cursor
             for member in line...last { bounds[member] = u16[line]..<end }
             line = last + 1
@@ -431,116 +586,8 @@ private struct StylingVisitor: MarkupWalker {
     let bodyColor: NSColor
     let linkColor: NSColor
     let codeColor: NSColor
-
-    // MARK: Block
-
-    mutating func visitHeading(_ heading: Heading) {
-        guard let range = heading.range, let nsr = table.nsRange(range) else {
-            descendInto(heading)
-            return
-        }
-        let lineRange = trimmedLineRange(at: nsr.location)
-        guard lineRange.length > 0 else {
-            descendInto(heading)
-            return
-        }
-        let line = source.substring(with: lineRange)
-        // Only style ATX headings (# / ## / ###). Setext headings (=== / ---)
-        // aren't part of the app's UX surface; leave them alone.
-        let markerLen: Int
-        let fontSize: CGFloat
-        let weight: NSFont.Weight
-        if line.hasPrefix("# ") {
-            markerLen = 2; fontSize = baseFontSize + 7; weight = .bold
-        } else if line.hasPrefix("## ") {
-            markerLen = 3; fontSize = baseFontSize + 4; weight = .semibold
-        } else if line.hasPrefix("### ") {
-            markerLen = 4; fontSize = baseFontSize + 1; weight = .semibold
-        } else {
-            descendInto(heading)
-            return
-        }
-
-        let markerRange = NSRange(location: lineRange.location, length: min(markerLen, lineRange.length))
-        storage.addAttributes([
-            .foregroundColor: markerColor,
-            .font: baseFont,
-            .mdMarkerScope: MarkerScope(lineRange)
-        ], range: markerRange)
-
-        let textStart = lineRange.location + markerLen
-        let textLen = max(0, lineRange.length - markerLen)
-        if textLen > 0 {
-            storage.addAttribute(
-                .font,
-                value: NSFont.systemFont(ofSize: fontSize, weight: weight),
-                range: NSRange(location: textStart, length: textLen)
-            )
-        }
-
-        descendInto(heading)
-    }
-
-    mutating func visitListItem(_ item: ListItem) {
-        // Checkbox items are owned by `applyCheckboxes` — skip the marker
-        // styling but still descend so any nested emphasis / code gets styled.
-        if item.checkbox != nil {
-            descendInto(item)
-            return
-        }
-        guard let range = item.range, let nsr = table.nsRange(range) else {
-            descendInto(item)
-            return
-        }
-        let lineRange = trimmedLineRange(at: nsr.location)
-        guard lineRange.length > 0 else {
-            descendInto(item)
-            return
-        }
-        let line = source.substring(with: lineRange)
-        let leadingWhitespace = line.prefix(while: { $0 == " " || $0 == "\t" }).count
-        let body = line.dropFirst(leadingWhitespace)
-
-        if body.hasPrefix("- ") || body.hasPrefix("* ") {
-            applyListMarker(
-                lineRange: lineRange,
-                markerStart: lineRange.location + leadingWhitespace,
-                markerLength: 2,
-                headIndent: 14
-            )
-        } else if let markerLen = orderedListMarkerLength(body) {
-            applyListMarker(
-                lineRange: lineRange,
-                markerStart: lineRange.location + leadingWhitespace,
-                markerLength: markerLen,
-                headIndent: CGFloat(markerLen) * 8
-            )
-        }
-        descendInto(item)
-    }
-
-    private func applyListMarker(lineRange: NSRange, markerStart: Int, markerLength: Int, headIndent: CGFloat) {
-        let markerRange = NSRange(location: markerStart, length: markerLength)
-        storage.addAttribute(.foregroundColor, value: markerColor, range: markerRange)
-
-        let para = NSMutableParagraphStyle()
-        para.headIndent = headIndent
-        para.firstLineHeadIndent = 0
-        storage.addAttribute(.paragraphStyle, value: para, range: lineRange)
-    }
-
-    private func orderedListMarkerLength(_ text: Substring) -> Int? {
-        var digits = 0
-        for ch in text {
-            if ch.isNumber { digits += 1 } else { break }
-        }
-        guard digits > 0 else { return nil }
-        let after = text.index(text.startIndex, offsetBy: digits)
-        guard after < text.endIndex, text[after] == "." else { return nil }
-        let space = text.index(after: after)
-        guard space < text.endIndex, text[space] == " " else { return nil }
-        return digits + 2
-    }
+    let bodyParagraphStyle: NSParagraphStyle
+    let drawsSpanTint: Bool
 
     // MARK: Inline
 
@@ -618,14 +665,12 @@ private struct StylingVisitor: MarkupWalker {
         // marker length from the source rather than assuming 1.
         guard let nsr = locateInline(code, isValid: { backtickRunLength(in: $0) != nil }),
               let backticks = backtickRunLength(in: nsr) else { return }
-        applyInlineMarkerRange(
-            nsr,
-            markerLen: backticks,
-            innerAttrs: [
-                .font: NSFont.monospacedSystemFont(ofSize: baseFontSize - 1, weight: .regular),
-                .foregroundColor: codeColor
-            ]
-        )
+        var inner: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: baseFontSize - 1, weight: .regular),
+            .foregroundColor: codeColor
+        ]
+        if drawsSpanTint { inner[.mdInlineCode] = true }
+        applyInlineMarkerRange(nsr, markerLen: backticks, innerAttrs: inner)
     }
 
     /// The length of the backtick run that opens and closes a code span at `range`,
@@ -726,36 +771,18 @@ private struct StylingVisitor: MarkupWalker {
             }
         }
     }
-
-    // MARK: Line range helper
-
-    /// Returns the range of the line containing `location`, *excluding* the
-    /// trailing newline. Matches the geometry of `NSString.enumerateSubstrings(.byLines)`
-    /// that the previous regex-based block styler used.
-    private func trimmedLineRange(at location: Int) -> NSRange {
-        let probe = NSRange(location: max(0, min(location, source.length)), length: 0)
-        let lr = source.lineRange(for: probe)
-        var len = lr.length
-        if len > 0 {
-            let last = source.character(at: lr.location + len - 1)
-            if last == 0x0A {
-                len -= 1
-                if len > 0 && source.character(at: lr.location + len - 1) == 0x0D {
-                    len -= 1
-                }
-            }
-        }
-        return NSRange(location: lr.location, length: len)
-    }
 }
 
-/// Collapses glyphs tagged `mdHidden` to nothing.
+/// Collapses glyphs tagged `mdHidden` or `mdIndent` to nothing, and draws `•` for a
+/// bullet tagged `mdBullet`.
 ///
-/// The `mdHidden` attribute only marks text; something has to act on it, and
-/// that is a layout manager delegate. `MarkdownEditorController` installs one
-/// on every editor; read-only surfaces, like the quick switcher's preview, use
-/// it too, so a note reads the same everywhere instead of showing its markdown.
+/// The attributes only mark text; something has to act on them, and that is a layout
+/// manager delegate. `MarkdownEditorController` installs one on every editor;
+/// read-only surfaces, like the quick switcher's preview, use it too, so a note reads
+/// the same everywhere instead of showing its markdown.
 final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
+    private static let bullet: unichar = 0x2022
+
     func layoutManager(
         _ layoutManager: NSLayoutManager,
         shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
@@ -768,27 +795,57 @@ final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
 
         var modified = false
         var newProps = [NSLayoutManager.GlyphProperty](repeating: .null, count: glyphRange.length)
+        var newGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: glyphRange.length))
+        var bulletGlyph: CGGlyph?
         for i in 0..<glyphRange.length {
             var prop = props[i]
             let charIndex = charIndexes[i]
-            if charIndex < storage.length,
-               storage.attributes(at: charIndex, effectiveRange: nil)[.mdHidden] != nil {
-                prop = .null
-                modified = true
+            if charIndex < storage.length {
+                let attributes = storage.attributes(at: charIndex, effectiveRange: nil)
+                if attributes[.mdIndent] != nil {
+                    prop = .controlCharacter
+                    modified = true
+                } else if attributes[.mdHidden] != nil {
+                    prop = .null
+                    modified = true
+                } else if attributes[.mdBullet] != nil {
+                    if bulletGlyph == nil {
+                        var character = Self.bullet
+                        var glyph = CGGlyph(0)
+                        bulletGlyph = CTFontGetGlyphsForCharacters(aFont as CTFont, &character, &glyph, 1) ? glyph : 0
+                    }
+                    if let glyph = bulletGlyph, glyph != 0 {
+                        newGlyphs[i] = glyph
+                        modified = true
+                    }
+                }
             }
             newProps[i] = prop
         }
         guard modified else { return 0 }
 
-        newProps.withUnsafeBufferPointer { buffer in
-            layoutManager.setGlyphs(
-                glyphs,
-                properties: buffer.baseAddress!,
-                characterIndexes: charIndexes,
-                font: aFont,
-                forGlyphRange: glyphRange
-            )
+        newProps.withUnsafeBufferPointer { properties in
+            newGlyphs.withUnsafeBufferPointer { glyphBuffer in
+                layoutManager.setGlyphs(
+                    glyphBuffer.baseAddress!,
+                    properties: properties.baseAddress!,
+                    characterIndexes: charIndexes,
+                    font: aFont,
+                    forGlyphRange: glyphRange
+                )
+            }
         }
         return glyphRange.length
+    }
+
+    /// A hidden indent takes no room, so the item sits at the indent its paragraph asks for.
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldUse action: NSLayoutManager.ControlCharacterAction,
+        forControlCharacterAt charIndex: Int
+    ) -> NSLayoutManager.ControlCharacterAction {
+        guard let storage = layoutManager.textStorage, charIndex < storage.length,
+              storage.attribute(.mdIndent, at: charIndex, effectiveRange: nil) != nil else { return action }
+        return .zeroAdvancement
     }
 }
