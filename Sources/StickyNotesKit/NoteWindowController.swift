@@ -56,6 +56,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// out when it is archived.
     static let appearDuration: TimeInterval = 0.12
     static let archiveFadeDuration: TimeInterval = 0.12
+    /// Hiding and showing a note fade it over the same time.
+    static let visibilityDuration: TimeInterval = 0.12
+    /// Collapse, expand and arrange ease the window to its new frame.
+    static let moveDuration: TimeInterval = 0.18
     static let appearScale: CGFloat = 0.98
     static let appearAnimationKey = "noteAppear"
 
@@ -134,6 +138,12 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// True while the person's own collapse or expand moves the window, which is
     /// not a resize by hand.
     private var isTogglingCollapse = false
+    /// How many animations of the window's frame are running. Their frames on the
+    /// way are not places the person chose; the end frame is recorded up front.
+    private var frameAnimationDepth = 0
+    /// True from the start of a fade-out for hiding until the window is ordered out.
+    private var isHiding = false
+    private var visibilityGeneration = 0
 
     /// True when this note was never touched and holds nothing: the shape a
     /// mis-pressed ⌘⇧S leaves behind.
@@ -592,7 +602,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// Record where the window is now, and the size as the hint the next save
     /// of the note writes. The note file is not touched.
     private func recordFrame(_ frame: NSRect, resized: Bool) {
-        guard !isFadingOut, !isPlacingItself else { return }
+        guard !isFadingOut, !isPlacingItself, frameAnimationDepth == 0 else { return }
         var resized = resized
         if standInFrame != nil || !layoutFitsScreens {
             if let shown = standInFrame, NoteWindowController.isSame(frame, shown) { return }
@@ -776,15 +786,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             footerView.isHidden = !shown
             return
         }
-        NSAnimationContext.runAnimationGroup({ context in
+        NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
             footerView.animator().alphaValue = shown ? 1 : 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self = self, !self.isFooterShown else { return }
-                self.footerView.isHidden = true
-            }
-        })
+        }
+        _ = scheduler.schedule(after: duration) { [weak self] in
+            guard let self = self, !self.isFooterShown else { return }
+            self.footerView.isHidden = true
+        }
     }
 
     // MARK: - Height that follows the text
@@ -1139,10 +1148,31 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     /// Move this note to `frame`, animated. Used by the Arrange command.
     func setArrangedFrame(_ frame: NSRect, animated: Bool = true) {
-        guard let window = window else { return }
+        guard window != nil else { return }
         asPerson {
-            window.setFrame(frame, display: true, animate: animated)
             recordFrame(frame, resized: false)
+            moveWindow(to: frame, length: animated ? NoteWindowController.moveDuration : 0)
+        }
+    }
+
+    /// Ease the window to `frame` over `length`, unless the person asked for less
+    /// motion or the window is not on screen. It does not block, so the note stays
+    /// responsive. The caller records where the window ends up.
+    private func moveWindow(to frame: NSRect, length: TimeInterval) {
+        guard let window = window else { return }
+        let duration = window.isVisible ? motionDuration(length) : 0
+        guard duration > 0 else {
+            window.setFrame(frame, display: true, animate: false)
+            return
+        }
+        frameAnimationDepth += 1
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(frame, display: true)
+        }
+        _ = scheduler.schedule(after: duration) { [weak self] in
+            self?.frameAnimationDepth -= 1
         }
     }
 
@@ -1179,6 +1209,46 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         noteDocument.blur()
     }
 
+    /// Put the note on screen or take it off. A note that is on screen fades out
+    /// before it is ordered out, and one that comes back fades up, unless the
+    /// person asked for less motion. A later call settles an earlier one that has
+    /// not finished.
+    func setShown(_ shown: Bool) {
+        guard let window = window else { return }
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
+        let duration = motionDuration(NoteWindowController.visibilityDuration)
+        if shown {
+            if isHiding {
+                isHiding = false
+                updateAlpha()
+                return
+            }
+            guard !window.isVisible else { return }
+            if duration > 0 { window.alphaValue = 0 }
+            window.orderFront(nil)
+            updateAlpha()
+            return
+        }
+        guard window.isVisible, !isHiding else { return }
+        guard duration > 0 else {
+            window.orderOut(nil)
+            return
+        }
+        isHiding = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 0
+        }
+        _ = scheduler.schedule(after: duration) { [weak self] in
+            guard let self = self, self.isHiding, self.visibilityGeneration == generation else { return }
+            self.isHiding = false
+            self.window?.orderOut(nil)
+            self.updateAlpha()
+        }
+    }
+
     /// Refresh the window's opacity from the outside, for a window that was
     /// ordered in without ever becoming key.
     func refreshAlpha() {
@@ -1186,7 +1256,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     private func updateAlpha() {
-        guard let window = window, !isFadingOut else { return }
+        guard let window = window, !isFadingOut, !isHiding else { return }
         let isKey = window.isKeyWindow
         let active = !geometry.collapsed || isKey || isHovering
         let faded = !active && Appearance.allowsFadedNotes
@@ -1279,18 +1349,18 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// too. Otherwise it is the person's own choice, even when the layout has no
     /// screen: the person asked for the toggle, the system did not move the note.
     private func setFrameAsToggled(_ frame: NSRect) {
-        guard let window = window else { return }
+        guard window != nil else { return }
         isTogglingCollapse = true
         defer { isTogglingCollapse = false }
         if standInFrame != nil {
             isPlacingItself = true
-            window.setFrame(frame, display: true, animate: !Appearance.reduceMotion)
+            moveWindow(to: frame, length: NoteWindowController.moveDuration)
             isPlacingItself = false
-            standInFrame = window.frame
+            standInFrame = frame
         } else {
             asPerson {
-                window.setFrame(frame, display: true, animate: !Appearance.reduceMotion)
                 recordFrame(frame, resized: true)
+                moveWindow(to: frame, length: NoteWindowController.moveDuration)
             }
         }
     }

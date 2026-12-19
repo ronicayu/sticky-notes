@@ -238,10 +238,8 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         controller.motionDuration = { $0 }
         hover.onHoverChange?(true)
         hover.onHoverChange?(false)
-        let deadline = Date().addingTimeInterval(3)
-        while !controller.footerView.isHidden, Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-        }
+        XCTAssertFalse(controller.footerView.isHidden, "the footer vanished with no fade")
+        scheduler.advance(by: 0.2)
         XCTAssertTrue(controller.footerView.isHidden)
     }
 }

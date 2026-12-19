@@ -439,11 +439,11 @@ import AppKit
                     explicitlyShown.insert(controller.noteId)
                 }
                 if explicitlyShown.contains(controller.noteId) {
-                    setVisible(controller.window, true)
+                    controller.setShown(true)
                     continue
                 }
             }
-            setVisible(controller.window, !(notesHidden || hiddenByLabel))
+            controller.setShown(!(notesHidden || hiddenByLabel))
         }
 
         // The daily note has no labels; only "hide all" applies to it, and
