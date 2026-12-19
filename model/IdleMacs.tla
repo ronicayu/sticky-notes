@@ -24,7 +24,8 @@ EXTENDS LineMerge, FiniteSets, Naturals, Sequences
 
 CONSTANTS
   ALLOW_OLD_IDLE_WRITES,
-  ALLOW_OLD_VERSION_AUTHORITY,  \* TRUE: a version that holds this Mac's last text counts as its own, whoever saved it   \* TRUE: B sweeps and heals with writes although nobody typed there
+  ALLOW_OLD_VERSION_AUTHORITY,  \* TRUE: a version that holds this Mac's last text counts as its own, whoever saved it
+  ALLOW_OLD_TEXT_AUTHORITY,     \* TRUE: a file that holds this Mac's last text counts as its own, whoever wrote it
   ALLOW_B_TYPES,           \* the person later types one line on B
   ALLOW_SELF_CONFLICT,     \* iCloud keeps an older save of A as a conflict version (hypothesis H1)
   ALLOW_DUPLICATE,         \* iCloud makes a numbered duplicate holding an older save of A
@@ -38,6 +39,8 @@ Other(m) == IF m = "A" THEN "B" ELSE "A"
 
 VARIABLES
   file,      \* [Macs -> body]  the note file as that Mac has it
+  fileBy,    \* [Macs -> Macs or none]  the Mac whose write the file's bytes are (a save of the same text is another write)
+  cloudBy,   \* the Mac whose write the cloud's bytes are
   rev,       \* [Macs -> Nat]   cloud revision the file derives from
   dirty,     \* [Macs -> BOOLEAN]  written locally, not uploaded yet
   cloud, crev,
@@ -50,10 +53,11 @@ VARIABLES
   idleWrite, \* some Mac wrote the file with no local edit
   typed, used, faults, nconf, nrel
 
-vars == <<nrel, pend, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+vars == <<fileBy, cloudBy, nrel, pend, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 Init ==
   /\ pend = [m \in Macs |-> FALSE]
+  /\ fileBy = [m \in Macs |-> IF m = "A" THEN "A" ELSE "none"] /\ cloudBy = "none"
   /\ file = [m \in Macs |-> <<>>] /\ rev = [m \in Macs |-> 0] /\ dirty = [m \in Macs |-> FALSE]
   /\ cloud = <<>> /\ crev = 0 /\ cv = NoVer /\ seen = [m \in Macs |-> FALSE]
   /\ lin = [m \in Macs |-> IF m = "A" THEN {<<>>} ELSE {}]
@@ -63,12 +67,12 @@ Init ==
 
 \* The Mac wrote the file's current content, or the version is its own earlier save. Both come
 \* from its persisted lineage.
-TrueAuthority(m) == lin[m] # {} /\ (file[m] = linNew[m] \/ (cv.by = m /\ cv.txt \in lin[m]))
+TrueAuthority(m) == lin[m] # {} /\ (fileBy[m] = m \/ (cv.by = m /\ cv.txt \in lin[m]))
 
 \* A write by Mac m: the file changes, the lineage records it, the upload is pending.
 \* `person` says the write is the person's own typing; any other write needs an edit or authority.
 WriteBody(m, b, person) ==
-  /\ file' = [file EXCEPT ![m] = b] /\ dirty' = [dirty EXCEPT ![m] = TRUE]
+  /\ file' = [file EXCEPT ![m] = b] /\ fileBy' = [fileBy EXCEPT ![m] = m] /\ dirty' = [dirty EXCEPT ![m] = TRUE]
   /\ lin' = [lin EXCEPT ![m] = @ \cup {b}] /\ linNew' = [linNew EXCEPT ![m] = b]
   /\ idleWrite' = (idleWrite \/ (~person /\ ~(edited[m] \/ TrueAuthority(m))))
 
@@ -93,7 +97,9 @@ Settled(m) == ~dirty[m] /\ rev[m] = crev
 Authority(m) ==
   IF ALLOW_OLD_VERSION_AUTHORITY
     THEN lin[m] # {} /\ (file[m] = linNew[m] \/ cv.txt \in lin[m] \/ cv.txt = linNew[m])
-    ELSE TrueAuthority(m)
+    ELSE IF ALLOW_OLD_TEXT_AUTHORITY
+      THEN lin[m] # {} /\ (file[m] = linNew[m] \/ (cv.by = m /\ cv.txt \in lin[m]))
+      ELSE TrueAuthority(m)
 MayResolve(m) == Authority(m) \/ ALLOW_OLD_IDLE_WRITES
 
 Resolve(m, kindIsDup) ==
@@ -104,10 +110,10 @@ Resolve(m, kindIsDup) ==
          THEN \* nothing to write; removing the version is still a change iCloud uploads
               /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
               /\ idleWrite' = (idleWrite \/ ~(edited[m] \/ TrueAuthority(m)))
-              /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, typed, used, faults, nconf>>
+              /\ UNCHANGED <<fileBy, cloudBy, pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, typed, used, faults, nconf>>
          ELSE /\ WriteBody(m, r, FALSE)
               /\ resolved' = [resolved EXCEPT ![m] = TRUE]
-              /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, edited, typed, used, faults, nconf>>
+              /\ UNCHANGED <<cloudBy, pend, nrel, rev, cloud, crev, cv, seen, edited, typed, used, faults, nconf>>
 
 Sweep(m) == Resolve(m, FALSE)
 Heal(m)  == Resolve(m, TRUE)
@@ -125,7 +131,7 @@ TypeA ==
         /\ WriteBody("A", <<"r">> \o TailOf(file["A"], <<"a">>), TRUE)
         /\ typed' = (typed \ {"a"}) \cup {"r"} /\ used' = used \cup {"r"}
   /\ edited' = [edited EXCEPT !["A"] = TRUE]
-  /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, resolved, faults, nconf>>
+  /\ UNCHANGED <<cloudBy, pend, nrel, rev, cloud, crev, cv, seen, resolved, faults, nconf>>
 
 \* The person edits the note on B: a plain save of the text on disk. B's sweep then resolves
 \* a version like any Mac with authority (Sweep).
@@ -134,14 +140,14 @@ TypeB ==
   /\ edited' = [edited EXCEPT !["B"] = TRUE]
   /\ WriteBody("B", Append(file["B"], "y"), TRUE)
   /\ typed' = typed \cup {"y"} /\ used' = used \cup {"y"}
-  /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, resolved, faults, nconf>>
+  /\ UNCHANGED <<cloudBy, pend, nrel, rev, cloud, crev, cv, seen, resolved, faults, nconf>>
 
 \* The person changes something that is not the text on B (the colour): a save of the same text.
 SaveB ==
   /\ ALLOW_B_TYPES /\ ~edited["B"]
   /\ edited' = [edited EXCEPT !["B"] = TRUE]
   /\ WriteBody("B", file["B"], TRUE)
-  /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, resolved, typed, used, faults, nconf>>
+  /\ UNCHANGED <<cloudBy, pend, nrel, rev, cloud, crev, cv, seen, resolved, typed, used, faults, nconf>>
 
 \* B's window has the caret in the note when the outside change arrives and takes it in when
 \* it loses the key (NoteDocument.blur). Before the rule that persisted the buffer; now
@@ -151,51 +157,52 @@ BlurB ==
   /\ pend' = [pend EXCEPT !["B"] = FALSE]
   /\ IF ALLOW_OLD_IDLE_WRITES
        THEN /\ WriteBody("B", file["B"], FALSE)
-            /\ UNCHANGED <<nrel, rev, cloud, crev, cv, seen, edited, resolved, typed, used, faults, nconf>>
-       ELSE UNCHANGED <<nrel, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+            /\ UNCHANGED <<cloudBy, nrel, rev, cloud, crev, cv, seen, edited, resolved, typed, used, faults, nconf>>
+       ELSE UNCHANGED <<fileBy, cloudBy, nrel, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 \* The app restarts on Mac m: what it had noticed (a version, an outside change in a window)
 \* is gone, the lineage and the files stay.
 Relaunch(m) ==
   /\ nrel < MAX_RELAUNCHES /\ nrel' = nrel + 1
   /\ seen' = [seen EXCEPT ![m] = FALSE] /\ pend' = [pend EXCEPT ![m] = FALSE]
-  /\ UNCHANGED <<file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+  /\ UNCHANGED <<fileBy, cloudBy, file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 \* iCloud ------------------------------------------------------------------------------
 Upload(m) ==
   /\ dirty[m]
   /\ IF rev[m] = crev
-       THEN /\ cloud' = file[m] /\ crev' = crev + 1
+       THEN /\ cloud' = file[m] /\ cloudBy' = fileBy[m] /\ crev' = crev + 1
             /\ rev' = [rev EXCEPT ![m] = crev + 1] /\ dirty' = [dirty EXCEPT ![m] = FALSE]
             /\ IF resolved[m] THEN /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
                               ELSE UNCHANGED <<pend, nrel, cv, seen>>
             /\ resolved' = [resolved EXCEPT ![m] = FALSE]
-            /\ UNCHANGED <<pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults, nconf>>
+            /\ UNCHANGED <<fileBy, pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults, nconf>>
        ELSE \* both Macs wrote from different revisions: iCloud keeps one as the file, the other
             \* as a conflict version (one version at a time: the upload waits while one exists)
             /\ ~cv.has /\ nconf < MAX_CONFLICTS /\ nconf' = nconf + 1
             /\ \E localWins \in BOOLEAN :
                  /\ cloud' = IF localWins THEN file[m] ELSE cloud
+                 /\ cloudBy' = IF localWins THEN fileBy[m] ELSE cloudBy
                  /\ cv' = [has |-> TRUE, kind |-> "conflict", txt |-> IF localWins THEN cloud ELSE file[m],
                            by |-> IF localWins THEN Other(m) ELSE m]
                  /\ rev' = [rev EXCEPT ![m] = IF localWins THEN crev + 1 ELSE rev[m]]
             /\ crev' = crev + 1 /\ dirty' = [dirty EXCEPT ![m] = FALSE]
             /\ seen' = [x \in Macs |-> FALSE] /\ resolved' = [resolved EXCEPT ![m] = FALSE]
-            /\ UNCHANGED <<pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults>>
+            /\ UNCHANGED <<fileBy, pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults>>
 
 \* WriteLineage.adopted: taking over text that lacks lines of the old text ends the lineage
 \* (an earlier own save may then hold the only copy of those lines).
 Download(m) ==
   /\ ~dirty[m] /\ rev[m] < crev
-  /\ file' = [file EXCEPT ![m] = cloud] /\ rev' = [rev EXCEPT ![m] = crev]
+  /\ file' = [file EXCEPT ![m] = cloud] /\ fileBy' = [fileBy EXCEPT ![m] = cloudBy] /\ rev' = [rev EXCEPT ![m] = crev]
   /\ lin' = IF Covered(file[m], cloud) THEN lin ELSE [lin EXCEPT ![m] = {}]
   /\ pend' = [pend EXCEPT ![m] = TRUE]
   /\ edited' = [edited EXCEPT ![m] = FALSE]
-  /\ UNCHANGED <<nrel, dirty, cloud, crev, cv, seen, linNew, resolved, idleWrite, typed, used, faults, nconf>>
+  /\ UNCHANGED <<cloudBy, nrel, dirty, cloud, crev, cv, seen, linNew, resolved, idleWrite, typed, used, faults, nconf>>
 
 SeeVersion(m) ==
   /\ cv.has /\ ~seen[m] /\ seen' = [seen EXCEPT ![m] = TRUE]
-  /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+  /\ UNCHANGED <<fileBy, cloudBy, pend, nrel, file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 \* H1: iCloud keeps an older save of either Mac (the other kind: a numbered duplicate).
 OlderOwnSave(kind) ==
@@ -204,7 +211,7 @@ OlderOwnSave(kind) ==
        /\ e # <<>> /\ e # cloud /\ e # linNew[m]
        /\ cv' = [has |-> TRUE, kind |-> kind, txt |-> e, by |-> m]
   /\ faults' = faults + 1 /\ seen' = [x \in Macs |-> FALSE]
-  /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, idleWrite, typed, used, nconf>>
+  /\ UNCHANGED <<fileBy, cloudBy, pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, idleWrite, typed, used, nconf>>
 
 SelfConflict == ALLOW_SELF_CONFLICT /\ OlderOwnSave("conflict")
 Duplicate    == ALLOW_DUPLICATE /\ OlderOwnSave("dup")
@@ -222,6 +229,7 @@ LiveSpec == Spec /\ Fairness
 \* Rules
 
 TypeOK ==
+  /\ fileBy \in [Macs -> Macs \cup {"none"}] /\ cloudBy \in Macs \cup {"none"}
   /\ cv.kind \in {"none", "conflict", "dup"} /\ cv.by \in Macs \cup {"none"} /\ idleWrite \in BOOLEAN
   /\ \A m \in Macs : Toks(file[m]) \subseteq {"a", "b", "r", "y", "D"}
 
