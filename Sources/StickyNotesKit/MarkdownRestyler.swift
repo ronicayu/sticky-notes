@@ -30,6 +30,7 @@ import AppKit
     /// styled again as the chunks they have become.
     private var chunkStarts: [Int] = []
     private var scanStates: [UInt8] = []
+    private var knownLength = -1
     private var styledWithSource = MarkdownStyler.showsSource
 
     /// Restyle all of `storage`. Returns the range whose attributes were rewritten.
@@ -72,6 +73,18 @@ import AppKit
     private func remember(_ blocks: MarkdownBlocks) {
         chunkStarts = blocks.chunkStarts
         scanStates = blocks.scanStates
+        knownLength = blocks.length
+    }
+
+    /// The chunk holding `range` and the one on each side, from the chunks found when the text
+    /// was last styled. Nil when the text has changed since, so that the caller scans it.
+    func chunkRange(around range: NSRange, length: Int) -> NSRange? {
+        guard length == knownLength, !chunkStarts.isEmpty else { return nil }
+        let first = chunkStarts.lastIndex(where: { $0 <= min(range.location, length) }) ?? 0
+        let last = chunkStarts.lastIndex(where: { $0 <= min(max(range.location, NSMaxRange(range)), length) }) ?? first
+        let start = chunkStarts[max(0, first - 1)]
+        let end = last + 2 < chunkStarts.count ? chunkStarts[last + 2] : length
+        return NSRange(location: start, length: end - start)
     }
 
     /// The text to style again: the chunks around the edit, and the chunks that were around it

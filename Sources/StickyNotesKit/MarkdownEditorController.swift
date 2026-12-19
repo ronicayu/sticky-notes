@@ -182,11 +182,16 @@ final class SlashReplacement: NSObject {
         let selection = textView.selectedRange()
         let dirty = dirtyRanges(selection: selection, restyled: restyled, edit: edit)
         visibilitySelection = selection
+        var touched = false
         for range in dirty ?? [NSRange(location: 0, length: textStorage.length)] {
-            MarkdownStyler.updateMarkerVisibility(in: textStorage, selection: selection, within: range)
+            // A restyled range lost its flags and has no glyphs yet, so it is always refreshed;
+            // elsewhere only a change in what is hidden touches the layout.
+            let changed = MarkdownStyler.updateMarkerVisibility(in: textStorage, selection: selection, within: range)
+            guard changed || restyled.map({ NSIntersectionRange($0, range).length > 0 }) == true else { continue }
             layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+            touched = true
         }
-        layoutManager.ensureLayout(for: layoutManager.textContainers[0])
+        if touched { layoutManager.ensureLayout(for: layoutManager.textContainers[0]) }
     }
 
     /// The text whose markers may need another look, or nil for all of it.
@@ -206,10 +211,20 @@ final class SlashReplacement: NSObject {
             before = NSRange(location: start, length: max(0, moved(NSMaxRange(previous)) - start))
         }
         var ranges: [NSRange] = []
-        let blocks = MarkdownBlocks(text)
+        var blocks: MarkdownBlocks?
         for around in [selection, before] {
             let start = min(around.location, text.length)
-            ranges.append(blocks.chunkRange(around: NSRange(location: start, length: min(around.length, text.length - start))))
+            let span = NSRange(location: start, length: min(around.length, text.length - start))
+            if let known = restyler.chunkRange(around: span, length: text.length) {
+                ranges.append(known)
+            } else {
+                let scanned = blocks ?? MarkdownBlocks(text)
+                blocks = scanned
+                ranges.append(scanned.chunkRange(around: span))
+            }
+        }
+        if ranges.count == 2, NSIntersectionRange(ranges[0], ranges[1]).length > 0 || ranges[0] == ranges[1] {
+            ranges = [NSUnionRange(ranges[0], ranges[1])]
         }
         if let restyled = restyled {
             if restyled.length >= text.length { return nil }
@@ -338,14 +353,29 @@ final class SlashReplacement: NSObject {
         toCharacterRange newSelectedCharRange: NSRange
     ) -> NSRange {
         let target = newSelectedCharRange
-        guard textView === self.textView, target.length == 0, !MarkdownStyler.showsSource,
-              target.location > 0, target.location < textStorage.length, !textView.hasMarkedText() else { return target }
+        guard textView === self.textView, !MarkdownStyler.showsSource, textStorage.length > 0,
+              !textView.hasMarkedText() else { return target }
+        if target.length == 0 {
+            guard let run = atomicRun(containing: target.location), run.location < target.location else { return target }
+            return NSRange(location: target.location > oldSelectedCharRange.location ? NSMaxRange(run) : run.location, length: 0)
+        }
+        // A selection takes in the whole of a marker or an indent it reaches into, so that what
+        // it covers is what is drawn as covered.
+        var start = target.location
+        var end = NSMaxRange(target)
+        if let run = atomicRun(containing: start), run.location < start { start = run.location }
+        if let run = atomicRun(containing: end), run.location < end { end = NSMaxRange(run) }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// The hidden indent, marker or checkbox that `location` is in or at the end of, if any.
+    private func atomicRun(containing location: Int) -> NSRange? {
+        guard location > 0, location < textStorage.length,
+              textStorage.attribute(.mdAtomic, at: location, effectiveRange: nil) != nil else { return nil }
         var run = NSRange()
-        guard textStorage.attribute(
-            .mdAtomic, at: target.location, longestEffectiveRange: &run,
-            in: NSRange(location: 0, length: textStorage.length)) != nil, run.location < target.location
-        else { return target }
-        return NSRange(location: target.location > oldSelectedCharRange.location ? NSMaxRange(run) : run.location, length: 0)
+        textStorage.attribute(
+            .mdAtomic, at: location, longestEffectiveRange: &run, in: NSRange(location: 0, length: textStorage.length))
+        return run
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {

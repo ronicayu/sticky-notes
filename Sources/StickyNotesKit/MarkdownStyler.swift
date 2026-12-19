@@ -216,23 +216,44 @@ enum MarkdownStyler {
     /// Sets/removes `mdHidden` on the tagged marker ranges based on whether the
     /// caret/selection currently sits inside the marker's scope. `range` limits
     /// the work to the text whose answer may have changed; nil means all of it.
-    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) {
+    @discardableResult
+    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) -> Bool {
         let full = NSRange(location: 0, length: storage.length)
         let scanned = range.map { NSIntersectionRange($0, full) } ?? full
-        guard scanned.length > 0 else { return }
+        guard scanned.length > 0 else { return false }
+
+        var desired: [NSRange] = []
+        if !showsSource {
+            storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
+                guard let scope = (value as? MarkerScope)?.range else { return }
+                if !selectionTouches(scope: scope, selection: selection) { desired.append(markerRange) }
+            }
+        }
+        var current: [NSRange] = []
+        storage.enumerateAttribute(.mdHidden, in: scanned, options: []) { value, hiddenRange, _ in
+            if value != nil { current.append(hiddenRange) }
+        }
+        // Writing an attribute, even the one already there, makes the layout manager look at
+        // the text again, so a caret move that hides nothing new must not write.
+        if merged(desired) == merged(current) { return false }
 
         storage.beginEditing()
         defer { storage.endEditing() }
-
         storage.removeAttribute(.mdHidden, range: scanned)
-        if showsSource { return }
+        for hidden in desired { storage.addAttribute(.mdHidden, value: true, range: hidden) }
+        return true
+    }
 
-        storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
-            guard let scope = (value as? MarkerScope)?.range else { return }
-            if !selectionTouches(scope: scope, selection: selection) {
-                storage.addAttribute(.mdHidden, value: true, range: markerRange)
+    private static func merged(_ ranges: [NSRange]) -> [NSRange] {
+        var result: [NSRange] = []
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            if let last = result.last, NSMaxRange(last) >= range.location {
+                result[result.count - 1].length = max(NSMaxRange(last), NSMaxRange(range)) - last.location
+            } else {
+                result.append(range)
             }
         }
+        return result
     }
 
     private static func selectionTouches(scope: NSRange, selection: NSRange) -> Bool {
