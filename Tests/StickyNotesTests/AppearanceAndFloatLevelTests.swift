@@ -25,6 +25,41 @@ import XCTest
         }
     }
 
+    private func luminance(_ color: NSColor) -> CGFloat {
+        let rgb = color.usingColorSpace(.sRGB) ?? color
+        func linear(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+    }
+
+    /// The ink as it looks on a paper: its alpha blended over the paper's colour.
+    private func contrast(of ink: NSColor, on paperHex: String) throws -> CGFloat {
+        let paper = try XCTUnwrap(NSColor(hex: paperHex)?.usingColorSpace(.sRGB))
+        let source = try XCTUnwrap(ink.usingColorSpace(.sRGB))
+        let alpha = source.alphaComponent
+        let blended = NSColor(
+            srgbRed: source.redComponent * alpha + paper.redComponent * (1 - alpha),
+            green: source.greenComponent * alpha + paper.greenComponent * (1 - alpha),
+            blue: source.blueComponent * alpha + paper.blueComponent * (1 - alpha),
+            alpha: 1)
+        let a = luminance(blended), b = luminance(paper)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    func testSecondaryInkIsLegibleOnEveryPaperInLightAndDark() throws {
+        let app = NSApplication.shared
+        let original = app.appearance
+        defer { app.appearance = original }
+
+        for (name, dark) in [("aqua", false), ("darkAqua", true)] {
+            app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            XCTAssertGreaterThanOrEqual(Appearance.secondaryInk.alphaComponent, CGFloat(0.55), name)
+            for color in NoteColor.allCases {
+                let ratio = try contrast(of: Appearance.secondaryInk, on: dark ? color.darkBodyHex : color.lightBodyHex)
+                XCTAssertGreaterThanOrEqual(ratio, CGFloat(4.5), "\(name) \(color)")
+            }
+        }
+    }
+
     func testEveryColorDefinesBothLightAndDarkVariants() {
         for color in NoteColor.allCases {
             for hex in [color.lightBodyHex, color.lightHeaderHex, color.darkBodyHex, color.darkHeaderHex] {

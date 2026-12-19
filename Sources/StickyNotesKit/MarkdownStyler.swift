@@ -109,7 +109,7 @@ enum MarkdownStyler {
             baseFontSize: baseFontSize, baseFont: baseFont(),
             markerColor: markerColor, bodyColor: bodyTextColor,
             linkColor: linkColor, codeColor: codeColor,
-            bodyParagraphStyle: bodyParagraphStyle()
+            bodyParagraphStyle: bodyParagraphStyle(), listMarkerColor: Appearance.secondaryInk
         )
         visitor.visit(document)
 
@@ -433,6 +433,8 @@ private struct StylingVisitor: MarkupWalker {
     let linkColor: NSColor
     let codeColor: NSColor
     let bodyParagraphStyle: NSParagraphStyle
+    /// List numbers and bullets are content, so they get more contrast than syntax markers.
+    let listMarkerColor: NSColor
 
     // MARK: Block
 
@@ -523,7 +525,7 @@ private struct StylingVisitor: MarkupWalker {
 
     private func applyListMarker(lineRange: NSRange, markerStart: Int, markerLength: Int, headIndent: CGFloat) {
         let markerRange = NSRange(location: markerStart, length: markerLength)
-        storage.addAttribute(.foregroundColor, value: markerColor, range: markerRange)
+        storage.addAttribute(.foregroundColor, value: listMarkerColor, range: markerRange)
 
         let para = (bodyParagraphStyle.mutableCopy() as? NSMutableParagraphStyle)
             ?? NSMutableParagraphStyle()
