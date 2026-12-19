@@ -77,7 +77,7 @@ final class SlashReplacement: NSObject {
         self.clock = clock
         textStorage = NSTextStorage(string: text)
         lastReportedText = text
-        layoutManager = NSLayoutManager()
+        layoutManager = MarkdownLayoutManager()
         textStorage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true

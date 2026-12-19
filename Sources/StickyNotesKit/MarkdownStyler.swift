@@ -22,6 +22,19 @@ extension NSAttributedString.Key {
     /// the checkbox and the spaces after it. The value tells the two apart, so that the two
     /// runs stay two runs.
     static let mdAtomic = NSAttributedString.Key("mdAtomic")
+
+    /// Lines of a code block, which the layout manager draws a tinted block behind.
+    static let mdCodeBlock = NSAttributedString.Key("mdCodeBlock")
+
+    /// A line of a quote; the value is how many quotes deep it is. The layout manager draws a bar
+    /// for each level.
+    static let mdQuoteDepth = NSAttributedString.Key("mdQuoteDepth")
+
+    /// A horizontal rule: its text is hidden while the caret is elsewhere, and a line is drawn.
+    static let mdRule = NSAttributedString.Key("mdRule")
+
+    /// The text of a code span, which the layout manager draws a rounded tint behind.
+    static let mdInlineCode = NSAttributedString.Key("mdInlineCode")
 }
 
 /// The range of the element a marker belongs to. A class so that restyling one
@@ -69,6 +82,13 @@ enum MarkdownStyler {
     static let lineHeightMultiple: CGFloat = 1.14
     static let paragraphSpacing: CGFloat = 4
 
+    /// Chinese, Japanese and Korean text is set at full em height with no ascenders to open it up,
+    /// so a line of it needs more room than a line of Latin text.
+    static let cjkLineHeightMultiple: CGFloat = 1.35
+
+    /// Space between the items of a list, which read as one block.
+    static let listParagraphSpacing: CGFloat = 2
+
     /// Height of one line of body text as the editor lays it out.
     static func bodyLineHeight() -> CGFloat {
         let font = NSFont.systemFont(ofSize: baseFontSize)
@@ -92,13 +112,13 @@ enum MarkdownStyler {
             : NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1.0)
     }
 
-    fileprivate static var markerColor: NSColor {
+    static var markerColor: NSColor {
         Appearance.isDark
             ? NSColor.white.withAlphaComponent(0.35)
             : NSColor.black.withAlphaComponent(0.28)
     }
-    fileprivate static var bodyColor: NSColor { bodyTextColor }
-    fileprivate static var codeColor: NSColor {
+    static var bodyColor: NSColor { bodyTextColor }
+    static var codeColor: NSColor {
         Appearance.isDark
             ? NSColor(srgbRed: 0.95, green: 0.68, blue: 0.82, alpha: 1.0)
             : NSColor(srgbRed: 0.42, green: 0.18, blue: 0.32, alpha: 1.0)
@@ -129,6 +149,9 @@ enum MarkdownStyler {
         ], range: full)
 
         let blocks = MarkdownBlocks(storage.string, allowsFrontmatter: atStartOfDocument)
+        // Headings, code and tables are styled first, so that the emphasis the parser finds in
+        // them is added to their fonts rather than replaced by them.
+        applyBlocks(blocks, to: storage)
         // Front matter is data, not prose: the parser reads a blank page there.
         let source = blocks.maskingVerbatimBlocks(in: storage.string)
         let document = Document(parsing: source)
@@ -142,6 +165,8 @@ enum MarkdownStyler {
         visitor.visit(document)
 
         applyLists(blocks, to: storage)
+        applyCallouts(blocks, to: storage)
+        applyLineHeights(blocks, to: storage)
 
         // Bare URLs aren't links to CommonMark without the autolink extension,
         // but people type them constantly. Detect them separately, skipping
@@ -256,11 +281,13 @@ enum MarkdownStyler {
         return result
     }
 
-    private static func selectionTouches(scope: NSRange, selection: NSRange) -> Bool {
+    /// A caret in the element, or a selection that lies wholly in it, shows its markers. A
+    /// selection that only reaches into it, such as one dragged across several elements, does not.
+    static func selectionTouches(scope: NSRange, selection: NSRange) -> Bool {
         let selStart = selection.location
         let selEnd = selection.location + selection.length
         let scopeEnd = scope.location + scope.length
-        return selStart <= scopeEnd && selEnd >= scope.location
+        return selStart >= scope.location && selEnd <= scopeEnd
     }
 
     // MARK: - Lists
@@ -289,6 +316,7 @@ enum MarkdownStyler {
             let style = (bodyParagraphStyle().mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             style.firstLineHeadIndent = first
             style.headIndent = hanging
+            style.paragraphSpacing = listParagraphSpacing
             return style
         }
 
@@ -348,6 +376,21 @@ enum MarkdownStyler {
                     ? NSRange(location: box.location, length: line.contentStart - box.location) : unitText
                 applyCheckbox(box, in: line, unit: painted, to: storage, font: font)
             }
+            if line.isChecked { dimText(of: line, in: storage) }
+        }
+    }
+
+    /// A finished task reads quieter than an open one. Only text that has the plain body ink
+    /// changes; links, code and markers keep their own colours.
+    private static func dimText(of line: MarkdownBlocks.Line, in storage: NSTextStorage) {
+        let range = line.contentRange
+        guard range.length > 0 else { return }
+        let body = bodyColor
+        let quiet = Appearance.secondaryInk
+        storage.enumerateAttribute(.foregroundColor, in: range, options: []) { value, run, _ in
+            if (value as? NSColor)?.isEqual(body) == true {
+                storage.addAttribute(.foregroundColor, value: quiet, range: run)
+            }
         }
     }
 
@@ -375,7 +418,7 @@ enum MarkdownStyler {
 
     // MARK: - Fonts
 
-    fileprivate static func baseFont() -> NSFont {
+    static func baseFont() -> NSFont {
         NSFont.systemFont(ofSize: baseFontSize)
     }
 
@@ -545,55 +588,6 @@ private struct StylingVisitor: MarkupWalker {
     let codeColor: NSColor
     let bodyParagraphStyle: NSParagraphStyle
 
-    // MARK: Block
-
-    mutating func visitHeading(_ heading: Heading) {
-        guard let range = heading.range, let nsr = table.nsRange(range) else {
-            descendInto(heading)
-            return
-        }
-        let lineRange = trimmedLineRange(at: nsr.location)
-        guard lineRange.length > 0 else {
-            descendInto(heading)
-            return
-        }
-        let line = source.substring(with: lineRange)
-        // Only style ATX headings (# / ## / ###). Setext headings (=== / ---)
-        // aren't part of the app's UX surface; leave them alone.
-        let markerLen: Int
-        let fontSize: CGFloat
-        let weight: NSFont.Weight
-        if line.hasPrefix("# ") {
-            markerLen = 2; fontSize = baseFontSize + 7; weight = .bold
-        } else if line.hasPrefix("## ") {
-            markerLen = 3; fontSize = baseFontSize + 4; weight = .semibold
-        } else if line.hasPrefix("### ") {
-            markerLen = 4; fontSize = baseFontSize + 1; weight = .semibold
-        } else {
-            descendInto(heading)
-            return
-        }
-
-        let markerRange = NSRange(location: lineRange.location, length: min(markerLen, lineRange.length))
-        storage.addAttributes([
-            .foregroundColor: markerColor,
-            .font: baseFont,
-            .mdMarkerScope: MarkerScope(lineRange)
-        ], range: markerRange)
-
-        let textStart = lineRange.location + markerLen
-        let textLen = max(0, lineRange.length - markerLen)
-        if textLen > 0 {
-            storage.addAttribute(
-                .font,
-                value: NSFont.systemFont(ofSize: fontSize, weight: weight),
-                range: NSRange(location: textStart, length: textLen)
-            )
-        }
-
-        descendInto(heading)
-    }
-
     // MARK: Inline
 
     mutating func visitStrong(_ strong: Strong) {
@@ -675,7 +669,8 @@ private struct StylingVisitor: MarkupWalker {
             markerLen: backticks,
             innerAttrs: [
                 .font: NSFont.monospacedSystemFont(ofSize: baseFontSize - 1, weight: .regular),
-                .foregroundColor: codeColor
+                .foregroundColor: codeColor,
+                .mdInlineCode: true
             ]
         )
     }
@@ -777,27 +772,6 @@ private struct StylingVisitor: MarkupWalker {
                 storage.addAttribute(.font, value: font, range: subrange)
             }
         }
-    }
-
-    // MARK: Line range helper
-
-    /// Returns the range of the line containing `location`, *excluding* the
-    /// trailing newline. Matches the geometry of `NSString.enumerateSubstrings(.byLines)`
-    /// that the previous regex-based block styler used.
-    private func trimmedLineRange(at location: Int) -> NSRange {
-        let probe = NSRange(location: max(0, min(location, source.length)), length: 0)
-        let lr = source.lineRange(for: probe)
-        var len = lr.length
-        if len > 0 {
-            let last = source.character(at: lr.location + len - 1)
-            if last == 0x0A {
-                len -= 1
-                if len > 0 && source.character(at: lr.location + len - 1) == 0x0D {
-                    len -= 1
-                }
-            }
-        }
-        return NSRange(location: lr.location, length: len)
     }
 }
 
