@@ -29,6 +29,8 @@ final class Settings {
         static let dailyTemplatePath = "dailyTemplatePath"
         static let hiddenLabels = "hiddenLabels"
         static let bodyFontSize = "bodyFontSize"
+        static let showOverFullScreenApps = "showOverFullScreenApps"
+        static let hideWhileScreenSharing = "hideWhileScreenSharing"
     }
 
     var useICloud: Bool {
@@ -110,6 +112,19 @@ final class Settings {
 
     static func clampFontSize(_ size: CGFloat) -> CGFloat {
         min(max(size, minBodyFontSize), maxBodyFontSize)
+    }
+
+    /// Whether floating notes show over full-screen apps. On unless the person
+    /// turned it off.
+    var showOverFullScreenApps: Bool {
+        get { defaults.object(forKey: Keys.showOverFullScreenApps) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showOverFullScreenApps) }
+    }
+
+    /// Whether note windows are left out of screen sharing and recordings.
+    var hideWhileScreenSharing: Bool {
+        get { defaults.bool(forKey: Keys.hideWhileScreenSharing) }
+        set { defaults.set(newValue, forKey: Keys.hideWhileScreenSharing) }
     }
 
     /// Color applied to a newly-created note. Defaults to yellow.

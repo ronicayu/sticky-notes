@@ -4,9 +4,9 @@ final class NoteWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    /// Smallest width of any note window: the three chrome buttons and at least 62 pt
+    /// Smallest width of any note window: the four chrome buttons and at least 62 pt
     /// of bar to drag by.
-    static let minimumWidth: CGFloat = 136
+    static let minimumWidth: CGFloat = 160
 
     /// Don't let AppKit auto-fit the window when the display configuration
     /// changes (e.g. an external monitor is plugged in). The default
@@ -61,12 +61,41 @@ final class NoteWindow: NSWindow {
 
     /// How a note joins Spaces and full-screen apps. A floating note follows you
     /// to every Space and shows over a full-screen app, as the quick switcher does.
-    /// A desktop note belongs to the desk it is on, so it does neither.
-    static func collectionBehavior(for level: NoteFloatLevel) -> NSWindow.CollectionBehavior {
+    /// A desktop note belongs to the desk it is on, so it does neither. With
+    /// `overFullScreen` off, a floating note still follows you across Spaces but
+    /// stays out of full-screen apps.
+    static func collectionBehavior(for level: NoteFloatLevel, overFullScreen: Bool = true) -> NSWindow.CollectionBehavior {
         switch level {
-        case .floating: return [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        case .floating:
+            var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary]
+            if overFullScreen { behavior.insert(.fullScreenAuxiliary) }
+            return behavior
         case .desktop: return [.stationary]
         }
+    }
+
+    /// A desktop note sits above the wallpaper and its icons, below every window.
+    static func windowLevel(for level: NoteFloatLevel) -> NSWindow.Level {
+        switch level {
+        case .floating: return .floating
+        case .desktop: return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        }
+    }
+
+    /// Put the window where a float level, the full-screen switch and the
+    /// screen-sharing option say it belongs.
+    func place(level: NoteFloatLevel, overFullScreen: Bool, hiddenFromScreenSharing: Bool) {
+        self.level = NoteWindow.windowLevel(for: level)
+        collectionBehavior = NoteWindow.collectionBehavior(for: level, overFullScreen: overFullScreen)
+        sharingType = hiddenFromScreenSharing ? .none : .readOnly
+    }
+
+    static let translucentAlpha: CGFloat = 0.75
+
+    /// How see-through a translucent note is: opaque while the pointer or the
+    /// keyboard is on it, and always under Reduce Transparency.
+    static func translucencyAlpha(translucent: Bool, engaged: Bool) -> CGFloat {
+        translucent && !engaged && Appearance.allowsFadedNotes ? translucentAlpha : 1
     }
 
     init(contentRect: NSRect) {
