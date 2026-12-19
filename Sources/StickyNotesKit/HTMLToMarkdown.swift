@@ -29,6 +29,7 @@ private struct HTMLConverter {
     private var pendingMarker: String?
     private var wroteSpace = true
     private var inCode = false
+    private var plainBold: [Bool] = []
     private var startsNewList = false
 
     mutating func run(_ html: String) {
@@ -166,7 +167,9 @@ private struct HTMLConverter {
             finishBlock()
             blocks.append("---")
         case "strong", "b":
-            if heading == 0 { inlineOpen("**") }
+            let plain = RichPaste.isNormalWeight(attributes)
+            plainBold.append(plain)
+            if heading == 0, !plain { inlineOpen("**") }
         case "em", "i":
             inlineOpen("*")
         case "del", "s", "strike":
@@ -229,7 +232,8 @@ private struct HTMLConverter {
             finishBlock()
             if !lists.isEmpty { lists.removeLast() }
         case "strong", "b":
-            if heading == 0 { inlineClose("**") }
+            let plain = plainBold.popLast() ?? false
+            if heading == 0, !plain { inlineClose("**") }
         case "em", "i":
             inlineClose("*")
         case "del", "s", "strike":

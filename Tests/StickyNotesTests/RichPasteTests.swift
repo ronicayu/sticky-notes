@@ -192,6 +192,19 @@ final class RichPasteTests: XCTestCase {
             "Hi **there**")
     }
 
+    func testGoogleDocsWrapperIsNotBoldAndPastesAsPlainText() {
+        let code = "def f():\n    return 1"
+        let wrapper = "<meta charset='utf-8'><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\">"
+            + "<p><span>def f():</span></p><p><span>    return 1</span></p></b>"
+        XCTAssertNil(RichPaste.markdown(from: board(html: wrapper, plain: code)))
+    }
+
+    func testGoogleDocsWrapperAroundRealBoldKeepsOnlyTheBold() {
+        let html = "<b style=\"font-weight:normal;\" id=\"docs-internal-guid-2\"><p><span>Plain and </span><b>strong</b><span> words</span></p></b>"
+        XCTAssertEqual(RichPaste.markdown(from: board(html: html, plain: "Plain and strong words")), "Plain and **strong** words")
+        XCTAssertEqual(converted("<b style=\"font-weight:400\"><p>x <i>y</i></p></b>", plain: "x y"), "x *y*")
+    }
+
     func testMarkdownTheTextAlreadyHasIsNotRewritten() {
         for text in ["see [[Other Note]] and *this*", "some ~~gone~~ text"] {
             XCTAssertNil(RichPaste.markdown(from: board(html: "<p>x <b>y</b></p>", plain: text)), text)

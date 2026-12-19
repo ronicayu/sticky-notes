@@ -28,7 +28,11 @@ enum RichPaste {
     /// HTML says more than its plain text only through a tag that has a Markdown form. A page of
     /// `div` and `span`, as an editor writes the code it copies, pastes as the plain text, and so
     /// does a table, whose cells Markdown cannot show without losing their tabs.
-    static func sayssomething(_ html: String) -> Bool {
+    static func sayssomething(_ page: String) -> Bool {
+        // Google Docs wraps what it copies in a bold tag whose weight is normal.
+        let html = page.replacingOccurrences(
+            of: #"<(b|strong)\b[^>]*font-weight\s*:\s*(normal|400)[^>]*>"#, with: "<span>",
+            options: [.regularExpression, .caseInsensitive])
         if html.range(of: #"<table[\s>]"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
         return html.range(
             of: #"<(a\s[^>]*href|(b|strong|i|em|del|s|strike|h[1-6]|ul|ol|li|blockquote|pre|code|img)[\s>/])"#,
@@ -49,6 +53,11 @@ enum RichPaste {
             }
         }
         return found || text.string.range(of: #"(?m)^[ \t]*[•◦▪‣·]\t"#, options: .regularExpression) != nil
+    }
+
+    /// Whether the attributes of a `b` or `strong` tag set its weight back to normal.
+    static func isNormalWeight(_ attributes: String) -> Bool {
+        attributes.range(of: #"font-weight\s*:\s*(normal|400)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func html(on pasteboard: NSPasteboard) -> String? {
