@@ -4,6 +4,13 @@ final class NoteWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    /// Smallest height of an expanded note: the bar plus about three lines of
+    /// body text. It must be clearly taller than a collapsed bar, so a small
+    /// open note is never mistaken for a collapsed one.
+    static let minimumExpandedHeight: CGFloat = 80
+    /// Smallest width of any note window.
+    static let minimumWidth: CGFloat = 120
+
     /// Don't let AppKit auto-fit the window when the display configuration
     /// changes (e.g. an external monitor is plugged in). The default
     /// implementation can resize a borderless+resizable window — including
