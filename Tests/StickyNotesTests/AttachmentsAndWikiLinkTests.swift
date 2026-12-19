@@ -169,6 +169,16 @@ final class AttachmentsTests: XCTestCase {
             atPath: try XCTUnwrap(Attachments.resolve(reference, for: store)).path))
     }
 
+    func testAPictureWhoseOnlyTextIsItsAddressIsPastedAsAPicture() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("AttachmentsTests-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("https://example.com/images/cat.png", forType: .string)
+        pasteboard.setData(try pngData(), forType: .png)
+
+        let markdown = try XCTUnwrap(Attachments.handlePaste(pasteboard, for: store))
+        XCTAssertTrue(markdown.hasPrefix("!["))
+    }
+
     func testCellsCopiedWithAPictureOfThemselvesPasteAsText() throws {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("AttachmentsTests-\(UUID().uuidString)"))
         pasteboard.clearContents()

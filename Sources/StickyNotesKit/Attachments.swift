@@ -105,8 +105,9 @@ enum Attachments {
 
         // Cells and styled text that a program also copies as a picture of themselves: the text
         // is what was meant. A picture alone, or a file, is pasted as one.
-        if let text = pasteboard.string(forType: .string),
-           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // A browser's "Copy Image" also puts the picture's address there, which is no text.
+        if let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty, !isOnlyAURL(text) {
             return nil
         }
 
@@ -123,6 +124,11 @@ enum Attachments {
             return markdown(for: reference, isImage: true)
         }
         return nil
+    }
+
+    private static func isOnlyAURL(_ text: String) -> Bool {
+        guard !text.contains(where: { $0.isWhitespace }), let url = URL(string: text) else { return false }
+        return url.scheme != nil && url.host != nil
     }
 
     static func isImageExtension(_ ext: String) -> Bool {
