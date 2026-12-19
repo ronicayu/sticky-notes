@@ -206,7 +206,7 @@ import XCTest
         let url = directory.appendingPathComponent("old-layout.json")
         try old.write(to: url)
         let layout = DeviceLayoutStore(url: url)
-        XCTAssertEqual(layout.layout(for: id), NoteLayout(x: 1, y: 2, width: 240, height: 200))
+        XCTAssertEqual(layout.layout(for: id), NoteLayout(x: 1, y: 2, width: 240, height: 200, sizedByHand: true))
         XCTAssertNil(layout.layout(for: id)?.level)
         XCTAssertEqual(layout.layout(for: id)?.translucent, false)
     }

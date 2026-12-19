@@ -38,6 +38,19 @@ import AppKit
     private var notesPanelController: NotesPanelController?
     var notesPanel: NotesPanelController? { notesPanelController }
     private var quickSwitcher: QuickSwitcherController?
+    private var actionPalette: ActionPaletteController?
+    /// The note that was key when the palette opened. The palette is key while it is
+    /// open, so the menus act on this one until the palette's command has run.
+    private var paletteSubject: PaletteSubject?
+    /// True only while the palette gathers its commands and while one runs. The menus
+    /// act on the subject then; while the palette is merely open, the palette is key.
+    private var paletteIsActing = false
+    private struct PaletteSubject {
+        var note: NoteWindowController?
+        var daily: DailyNoteWindowController?
+    }
+    /// The menus whose items the palette lists. The menu bar controller supplies them.
+    var paletteMenus: () -> [NSMenu] = { [] }
     /// Anchor for the new-note cascade. Reset when the last note is closed so
     /// a fresh desk starts from the top again.
     private var lastNewNoteFrame: NSRect?
@@ -142,12 +155,14 @@ import AppKit
     var hasWindows: Bool { !windowControllers.isEmpty }
 
     func focusedController() -> NoteWindowController? {
-        windowControllers.values.first { $0.window.map(isKeyWindow) == true }
+        if paletteIsActing, let subject = paletteSubject { return subject.note }
+        return windowControllers.values.first { $0.window.map(isKeyWindow) == true }
     }
 
     /// The daily note, when its window is key.
     func focusedDailyNote() -> DailyNoteWindowController? {
-        dailyNoteController?.window?.isKeyWindow == true ? dailyNoteController : nil
+        if paletteIsActing, let subject = paletteSubject { return subject.daily }
+        return dailyNoteController?.window?.isKeyWindow == true ? dailyNoteController : nil
     }
 
     /// The visible note windows in a fixed order (oldest note first, then the
@@ -215,6 +230,9 @@ import AppKit
         }
         controller.placement = windowPlacement
         controller.motionDuration = { [weak self] length in self?.motionDuration(length) ?? 0 }
+        controller.keepsFocusForPalette = { [weak self, weak controller] in
+            controller != nil && self?.paletteSubject?.note === controller
+        }
         controller.archiveDestination = { [weak self] in self?.menuBarIconFrame?() }
         controller.onCollapsed = { [weak self] in self?.welcome.did(.collapse) }
         controller.onLabelRemoved = { [weak self] label, restore in
@@ -439,26 +457,21 @@ import AppKit
                     explicitlyShown.insert(controller.noteId)
                 }
                 if explicitlyShown.contains(controller.noteId) {
-                    setVisible(controller.window, true)
+                    controller.setShown(true)
                     continue
                 }
             }
-            setVisible(controller.window, !(notesHidden || hiddenByLabel))
+            controller.setShown(!(notesHidden || hiddenByLabel))
         }
 
         // The daily note has no labels; only "hide all" applies to it, and
         // its own state.visible flag decides whether it should come back.
-        setVisible(dailyNoteController?.window, !notesHidden && DailyNote.loadState(settings: settings, dataless: dataless).visible)
+        dailyNoteController?.setShown(!notesHidden && DailyNote.loadState(settings: settings, dataless: dataless).visible)
     }
 
     /// Whether a window is the one being typed in. A test replaces it, because a
     /// test host never gives a window key status.
     var isKeyWindow: (NSWindow) -> Bool = { $0.isKeyWindow }
-
-    private func setVisible(_ window: NSWindow?, _ visible: Bool) {
-        guard let window = window, window.isVisible != visible else { return }
-        if visible { window.orderFront(nil) } else { window.orderOut(nil) }
-    }
 
     /// Hide or show every note carrying `label`, offering to undo a hide.
     func toggleLabelVisibility(_ label: String) {
@@ -605,6 +618,71 @@ import AppKit
         guard recovery.write(controller.bufferedNote) else { return false }
         undo.tellRecoveredCopy(in: "the Recovered folder")
         return controller.closeAfterExternalDeletion(textKeptElsewhere: true)
+    }
+
+    // MARK: - Action palette
+
+    var actionPaletteController: ActionPaletteController? { actionPalette }
+
+    /// ⌘K: open the palette, or close it when it is open.
+    @objc func toggleActionPalette() {
+        if actionPalette?.isVisible == true {
+            actionPalette?.dismiss(.cancelled)
+            return
+        }
+        showActionPalette()
+    }
+
+    func showActionPalette() {
+        paletteSubject = nil
+        paletteSubject = PaletteSubject(note: focusedController(), daily: focusedDailyNote())
+        if actionPalette == nil {
+            actionPalette = ActionPaletteController(
+                menus: { [weak self] in self?.paletteMenus() ?? [] },
+                flattening: ["Notes"],
+                gather: { [weak self] menus, flattening in
+                    self?.whilePaletteActs { ActionPalette.commands(from: menus, flattening: flattening) } ?? []
+                },
+                onRun: { [weak self] command in self?.runPaletteCommand(command) },
+                onDismiss: { [weak self] reason in self?.paletteWasDismissed(reason) }
+            )
+        }
+        quickSwitcher?.dismiss()
+        actionPalette?.show()
+    }
+
+    /// The command runs with the note that was key still the one the menus act on, and
+    /// that note is key again, so it behaves as it does from its own menu item.
+    private func runPaletteCommand(_ command: PaletteCommand) {
+        let subject = paletteSubject
+        restoreKey(to: subject)
+        whilePaletteActs { command.run() }
+        paletteSubject = nil
+        // A command that took focus away from an empty new note leaves it as the
+        // note's own menu items would.
+        if let note = subject?.note, note.window.map(isKeyWindow) != true { note.sweepIfAbandoned() }
+    }
+
+    private func whilePaletteActs<T>(_ work: () -> T) -> T {
+        paletteIsActing = true
+        defer { paletteIsActing = false }
+        return work()
+    }
+
+    private func paletteWasDismissed(_ reason: ActionPaletteController.Dismissal) {
+        let subject = paletteSubject
+        paletteSubject = nil
+        switch reason {
+        case .cancelled:
+            restoreKey(to: subject)
+        case .lostFocus:
+            if let note = subject?.note, note.window.map(isKeyWindow) != true { note.sweepIfAbandoned() }
+        }
+    }
+
+    private func restoreKey(to subject: PaletteSubject?) {
+        if let window = subject?.note?.window, window.isVisible { window.makeKeyAndOrderFront(nil) }
+        if let window = subject?.daily?.window, window.isVisible { window.makeKeyAndOrderFront(nil) }
     }
 
     // MARK: - Panel and switcher
@@ -755,6 +833,7 @@ import AppKit
             recovery.writeDaily(body: body, day: day)
         }
         controller.activateApp = { [weak self] in self?.activateApp() }
+        controller.motionDuration = { [weak self] length in self?.motionDuration(length) ?? 0 }
         controller.placement = windowPlacement
         return controller
     }

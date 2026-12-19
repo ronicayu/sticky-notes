@@ -71,6 +71,30 @@ import XCTest
         }
     }
 
+    // MARK: - The text
+
+    func testTheWelcomeTextShowsTheNewFeatures() {
+        let body = WelcomeNote.body
+        for phrase in ["⌘K", "⌥⌘F", "⌥⌘U", "⇥", "Check for Updates", "pins a note on top",
+                       "Markdown source", "Obsidian"] {
+            XCTAssertTrue(body.contains(phrase), "\(phrase) is missing from the welcome note")
+        }
+    }
+
+    func testTheWelcomeNoteShowsAllItsTextAtItsOwnSize() throws {
+        let controller = try openWelcome()
+        let window = try XCTUnwrap(controller.window)
+        controller.visibleScreenFrames = { [NSRect(x: 0, y: 0, width: 1440, height: 900)] }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(controller.textView.enclosingScrollView)
+
+        XCTAssertLessThanOrEqual(controller.heightFittingText, window.frame.height, "the note opens too small for its text")
+        XCTAssertLessThanOrEqual(
+            controller.textView.frame.height, scroll.contentView.bounds.height + 0.5 as CGFloat,
+            "the last line needs scrolling to"
+        )
+    }
+
     // MARK: - Ticking is not typing
 
     func testATickedBoxDoesNotTakeCommandZAwayFromAnUndoOffer() throws {

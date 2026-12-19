@@ -272,4 +272,69 @@ import XCTest
         XCTAssertFalse(DailyNote.loadState(settings: settings).visible)
         withExtendedLifetime(noteMenu) {}
     }
+
+    // MARK: - Motion
+
+    private func settle(_ controller: DailyNoteWindowController) {
+        let deadline = Date().addingTimeInterval(2)
+        while controller.isMoving, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertFalse(controller.isMoving, "the animation never ended")
+    }
+
+    func testArrangeMovesTheDailyNoteWithoutBlockingAndEndsAtTheFrame() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        window.orderFront(nil)
+        controller.motionDuration = { $0 > 0 ? 0.03 : 0 }
+        let target = NSRect(x: window.frame.minX + 120, y: window.frame.minY - 40, width: window.frame.width, height: window.frame.height)
+
+        controller.setArrangedFrame(target)
+        XCTAssertTrue(controller.isMoving)
+        settle(controller)
+
+        XCTAssertEqual(window.frame, target)
+    }
+
+    func testArrangeIsInstantUnderReduceMotion() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        window.orderFront(nil)
+        controller.motionDuration = { _ in 0 }
+        let target = NSRect(x: window.frame.minX + 120, y: window.frame.minY - 40, width: window.frame.width, height: window.frame.height)
+
+        controller.setArrangedFrame(target)
+
+        XCTAssertFalse(controller.isMoving)
+        XCTAssertEqual(window.frame, target)
+    }
+
+    func testHidingTheDailyNoteFadesAndShowingItAgainDuringTheFadeKeepsIt() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        window.orderFront(nil)
+        controller.motionDuration = { $0 > 0 ? 0.05 : 0 }
+
+        controller.setShown(false)
+        XCTAssertTrue(window.isVisible, "the note vanished with no fade")
+        scheduler.advance(by: 0.06)
+        XCTAssertFalse(window.isVisible)
+
+        controller.setShown(true)
+        XCTAssertTrue(window.isVisible)
+        controller.setShown(false)
+        controller.setShown(true)
+        scheduler.advance(by: 0.5)
+        XCTAssertTrue(window.isVisible)
+    }
+
+    func testHidingTheDailyNoteIsInstantUnderReduceMotion() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        window.orderFront(nil)
+        controller.motionDuration = { _ in 0 }
+        controller.setShown(false)
+        XCTAssertFalse(window.isVisible)
+    }
 }

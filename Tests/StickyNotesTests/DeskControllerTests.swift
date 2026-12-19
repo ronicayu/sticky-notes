@@ -44,7 +44,7 @@ import XCTest
     private func makeDesk() -> DeskController {
         undo = UndoCenter(clock: clock)
         scheduler = TestScheduler(clock: clock)
-        return DeskController(
+        let desk = DeskController(
             store: store,
             settings: isolated.settings,
             clock: clock,
@@ -52,6 +52,8 @@ import XCTest
             recovery: RecoveryFiles(settings: isolated.settings, store: store, clock: clock),
             scheduler: scheduler
         )
+        desk.motionDuration = { _ in 0 }
+        return desk
     }
 
     @discardableResult

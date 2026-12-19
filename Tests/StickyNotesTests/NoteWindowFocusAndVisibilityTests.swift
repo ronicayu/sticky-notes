@@ -28,6 +28,7 @@ import XCTest
             recovery: RecoveryFiles(settings: isolated.settings, store: store, clock: clock),
             scheduler: TestScheduler(clock: clock)
         )
+        desk.motionDuration = { _ in 0 }
         activations = 0
         desk.activateApp = { [unowned self] in activations += 1 }
     }

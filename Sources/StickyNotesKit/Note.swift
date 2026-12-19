@@ -134,11 +134,17 @@ struct Note: Codable, Identifiable, Sendable {
     var floatLevel: NoteFloatLevel
     let createdAt: Date
     var updatedAt: Date
-    var preserved = PreservedFrontmatter()
+    var preserved = PreservedFrontmatter() {
+        didSet { aliases = MarkdownFile.aliases(in: preserved.layout) }
+    }
     /// What the file's retired geometry keys held, when it still has them. Read
     /// to place the note once. Their lines stay in the file as an older build
     /// left them; a later release removes them.
     var legacyPlacement: LegacyPlacement?
+
+    /// Other names for this note in Obsidian's `aliases` property. Read from the
+    /// frontmatter the app carries; it never writes them.
+    private(set) var aliases: [String] = []
 
     private enum CodingKeys: String, CodingKey {
         case id, title, content, positionX, positionY, width, height, collapsed, color, labels
