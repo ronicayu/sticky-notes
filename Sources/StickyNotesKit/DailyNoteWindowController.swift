@@ -9,6 +9,14 @@ import AppKit
 final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, NoteDragZoneDelegate {
     private let settings: Settings
     private let clock: AppClock
+    private let scheduler: Scheduler
+    /// How long a motion of the given length lasts. Reduce Motion makes every one of
+    /// them instant; the desk and tests replace it.
+    var motionDuration: (TimeInterval) -> TimeInterval = { Appearance.animationDuration($0) }
+    /// How many animations of the window's frame are running.
+    private var frameAnimationDepth = 0
+    private var isHiding = false
+    private var visibilityGeneration = 0
 
     /// Which file today's note is, what it holds, and every save and merge
     /// rule. The window draws it and forwards typing.
@@ -59,6 +67,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     init(settings: Settings, store: NoteStore, clock: AppClock, scheduler: Scheduler = MainScheduler()) {
         self.settings = settings
         self.clock = clock
+        self.scheduler = scheduler
         self.dailyDocument = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         self.state = DailyNote.loadState(settings: settings)
         self.state.width = max(state.width, Double(NoteWindow.minimumWidth))
@@ -395,7 +404,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     }
 
     private func updateAlpha() {
-        guard let window = window else { return }
+        guard let window = window, !isHiding else { return }
         let target = NoteWindow.translucencyAlpha(
             translucent: state.translucent, engaged: window.isKeyWindow || isHovering
         )
@@ -427,6 +436,10 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     ///   Mac, which is the shape of thing that collides. It also does not take
     ///   key status or activate the app: the person is working in something else.
     func show(userInitiated: Bool = true) {
+        if isHiding {
+            isHiding = false
+            visibilityGeneration += 1
+        }
         // Re-resolve in case the day rolled over while hidden (the
         // belt-and-suspenders companion to the midnight timer and wake
         // observer — covers a reopen that races ahead of either).
@@ -509,7 +522,70 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// Move the window to `frame` for the Arrange command. The move is saved
     /// like a drag.
     func setArrangedFrame(_ frame: NSRect, animated: Bool = true) {
-        window?.setFrame(frame, display: true, animate: animated)
+        moveWindow(to: frame, length: animated ? NoteWindowController.moveDuration : 0)
+    }
+
+    /// True while the window eases to a new frame.
+    var isMoving: Bool { frameAnimationDepth > 0 }
+
+    /// Ease the window to `frame` without blocking, unless the person asked for less
+    /// motion or the window is not on screen.
+    private func moveWindow(to frame: NSRect, length: TimeInterval) {
+        guard let window = window else { return }
+        let duration = window.isVisible ? motionDuration(length) : 0
+        guard duration > 0 else {
+            window.setFrame(frame, display: true, animate: false)
+            return
+        }
+        frameAnimationDepth += 1
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(frame, display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.frameAnimationDepth = max(0, self.frameAnimationDepth - 1)
+                if self.frameAnimationDepth == 0 { self.persistChrome() }
+            }
+        })
+    }
+
+    /// Put the note on screen or take it off, fading, as a stored note does.
+    func setShown(_ shown: Bool) {
+        guard let window = window else { return }
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
+        let duration = motionDuration(NoteWindowController.visibilityDuration)
+        if shown {
+            if isHiding {
+                isHiding = false
+                updateAlpha()
+                return
+            }
+            guard !window.isVisible else { return }
+            if duration > 0 { window.alphaValue = 0 }
+            window.orderFront(nil)
+            updateAlpha()
+            return
+        }
+        guard window.isVisible, !isHiding else { return }
+        guard duration > 0 else {
+            window.orderOut(nil)
+            return
+        }
+        isHiding = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 0
+        }
+        _ = scheduler.schedule(after: duration) { [weak self] in
+            guard let self = self, self.isHiding, self.visibilityGeneration == generation else { return }
+            self.isHiding = false
+            self.window?.orderOut(nil)
+            self.updateAlpha()
+        }
     }
 
     /// A collapsed note may be as short as its bar; an expanded one may not.
@@ -541,11 +617,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         // rather than the title sliding off-screen.
         frame.origin.y += frame.size.height - target
         frame.size.height = target
-        if animated {
-            window.animator().setFrame(frame, display: true)
-        } else {
-            window.setFrame(frame, display: true)
-        }
+        moveWindow(to: frame, length: animated ? NoteWindowController.moveDuration : 0)
     }
 
     /// Hide and remember it, so neither the next store change nor the next
@@ -563,8 +635,12 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
     // MARK: - NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) { persistChrome() }
+    func windowDidMove(_ notification: Notification) {
+        guard frameAnimationDepth == 0 else { return }
+        persistChrome()
+    }
     func windowDidResize(_ notification: Notification) {
+        guard frameAnimationDepth == 0 else { return }
         if state.collapsed {
             // Don't overwrite `state.height` (the expanded height) with the
             // collapsed strip's height — only persist position changes.

@@ -466,17 +466,12 @@ import AppKit
 
         // The daily note has no labels; only "hide all" applies to it, and
         // its own state.visible flag decides whether it should come back.
-        setVisible(dailyNoteController?.window, !notesHidden && DailyNote.loadState(settings: settings, dataless: dataless).visible)
+        dailyNoteController?.setShown(!notesHidden && DailyNote.loadState(settings: settings, dataless: dataless).visible)
     }
 
     /// Whether a window is the one being typed in. A test replaces it, because a
     /// test host never gives a window key status.
     var isKeyWindow: (NSWindow) -> Bool = { $0.isKeyWindow }
-
-    private func setVisible(_ window: NSWindow?, _ visible: Bool) {
-        guard let window = window, window.isVisible != visible else { return }
-        if visible { window.orderFront(nil) } else { window.orderOut(nil) }
-    }
 
     /// Hide or show every note carrying `label`, offering to undo a hide.
     func toggleLabelVisibility(_ label: String) {
@@ -838,6 +833,7 @@ import AppKit
             recovery.writeDaily(body: body, day: day)
         }
         controller.activateApp = { [weak self] in self?.activateApp() }
+        controller.motionDuration = { [weak self] length in self?.motionDuration(length) ?? 0 }
         controller.placement = windowPlacement
         return controller
     }
