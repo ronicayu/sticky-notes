@@ -10,13 +10,35 @@ struct NoteLayout: Codable, Equatable {
     /// whose origin is `x`, `y`; this is the height it opens back to.
     var height: Double
     var collapsed: Bool
+    /// Float or Desk on this Mac. Nil until the window first opens, which then
+    /// takes the level the note file carries and keeps it here.
+    var level: NoteFloatLevel?
+    /// Drawn at about three quarters opacity until the pointer or the keyboard
+    /// is on it.
+    var translucent: Bool
 
-    init(x: Double, y: Double, width: Double, height: Double, collapsed: Bool = false) {
+    init(
+        x: Double, y: Double, width: Double, height: Double, collapsed: Bool = false,
+        level: NoteFloatLevel? = nil, translucent: Bool = false
+    ) {
         self.x = x
         self.y = y
         self.width = width
         self.height = height
         self.collapsed = collapsed
+        self.level = level
+        self.translucent = translucent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        width = try c.decode(Double.self, forKey: .width)
+        height = try c.decode(Double.self, forKey: .height)
+        collapsed = try c.decode(Bool.self, forKey: .collapsed)
+        level = try? c.decode(NoteFloatLevel.self, forKey: .level)
+        translucent = (try? c.decode(Bool.self, forKey: .translucent)) ?? false
     }
 
     init(frame: CGRect, collapsed: Bool = false) {
@@ -32,8 +54,9 @@ struct NoteLayout: Codable, Equatable {
 /// Every note's window layout on this Mac: where it sits, how big it is, and
 /// whether it is collapsed, keyed by note id. It lives outside every storage
 /// root and is never synced, so dragging a note writes no note file, and a
-/// second Mac with a different screen keeps a layout of its own. The note's
-/// float level is not here: it is the person's intent and stays in the note.
+/// second Mac with a different screen keeps a layout of its own. So do the
+/// window's float level and translucency: they are how a window behaves on
+/// this screen, not part of the note.
 ///
 /// Changes stay in memory and reach the file at most once per `writeDelay`,
 /// because a drag reports a new position many times a second. `flush` writes

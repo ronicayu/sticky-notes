@@ -84,19 +84,14 @@ enum NoteColor: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// How a note sits relative to other apps' windows.
+/// How a note sits relative to other apps' windows. A note file may carry one in
+/// its frontmatter; it is only the first value this Mac uses. From then on the
+/// device layout holds the choice.
 enum NoteFloatLevel: String, Codable, CaseIterable, Sendable {
     /// Above everything — the app's original behavior.
     case floating
     /// Behind other apps, visible with the desktop. Classic Stickies.
     case desktop
-
-    var displayName: String {
-        switch self {
-        case .floating: return "Float Above All"
-        case .desktop:  return "Stick to Desktop"
-        }
-    }
 }
 
 /// What the file's frontmatter holds that the app does not own, and how the

@@ -93,6 +93,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private let expandButton: NSButton
     private let archiveButton: NSButton
     private let colorButton: NSButton
+    private let pin = PinControl()
+    private let pinButton: NSButton
     let titleField: FlushLeftTextField            // editable; visible expanded
     private let titleLabel: CenteredTitleLabel    // read-only; visible collapsed
     private let dateLabel: NSTextField
@@ -200,6 +202,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         placing: ((CGSize) -> CGRect)? = nil,
         clock: AppClock = SystemClock(),
         scheduler: Scheduler = MainScheduler(),
+        nonActivatingPanel: Bool = false,
         onClosed: @escaping (UUID) -> Void
     ) {
         // Every caller hands over a note as just saved or as last read, so
@@ -217,6 +220,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             for: note, in: layoutStore, placing: placing ?? NoteWindowController.placeOnPointerScreen
         )
         if !layout.collapsed { layout.height = max(layout.height, Double(NoteWindowController.minimumExpandedHeight)) }
+        layout.width = max(layout.width, Double(NoteWindow.minimumWidth))
+        let level = layout.level ?? note.floatLevel
+        if layout.level == nil {
+            layout.level = level
+            layoutStore.update(note.id) { $0.level = level }
+        }
+        self.floatLevel = level
         self.geometry = layout
         self.preCollapseHeight = max(CGFloat(layout.height), NoteWindowController.minimumExpandedHeight)
 
@@ -239,7 +249,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             layoutStore.set(layout, for: note.id)
             if !layout.collapsed { self.preCollapseHeight = frame.size.height }
         }
-        let window = NoteWindow(contentRect: frame)
+        let window = NoteWindow(contentRect: frame, nonActivating: nonActivatingPanel)
 
         backgroundView = HoverTrackingView(frame: .zero)
         backgroundView.wantsLayer = true
@@ -262,8 +272,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         archiveButton.setAccessibilityLabel("Archive note")
         colorButton = NoteWindowController.makeChromeButton(
             symbol: "paintpalette",
-            tooltip: "Color and float level"
+            tooltip: "Color"
         )
+        pinButton = pin.button
+        pin.button.alphaValue = 0
         labelButton = NoteWindowController.makeChromeButton(
             symbol: "tag",
             tooltip: "Add or edit labels"
@@ -346,6 +358,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         resizeGrip.alphaValue = 0
         backgroundView.addSubview(resizeGrip)
         dragZone.addSubview(colorButton)
+        dragZone.addSubview(pinButton)
         dragZone.addSubview(expandButton)
         dragZone.addSubview(archiveButton)
 
@@ -376,7 +389,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             bodyContainer.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor),
 
             // Top-right buttons in the drag zone (visible only when focused).
-            // Order from right to left: archive, color, expand.
+            // Order from right to left: archive, color, expand, pin.
             archiveButton.trailingAnchor.constraint(equalTo: dragZone.trailingAnchor, constant: -2),
             archiveButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
             archiveButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
@@ -391,6 +404,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             expandButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
             expandButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
             expandButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+
+            pinButton.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor),
+            pinButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            pinButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             // Collapsed title label fills the drag zone.
             resizeGrip.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor),
@@ -458,7 +476,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         textView.onCommandDragEnded = { [weak self] in
             self?.dragZoneDidEndDrag(suppressSnapping: false)
         }
-        applyFloatLevel()
+        applyWindowPlacement()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applyAppearanceColors),
@@ -492,6 +510,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         archiveButton.action = #selector(closeNote)
         colorButton.target = self
         colorButton.action = #selector(showColorMenu)
+        pin.onToggleFloat = { [weak self] in self?.togglePin() }
+        pin.onToggleTranslucent = { [weak self] in self.map { $0.setTranslucent(!$0.geometry.translucent) } }
+        updatePinButton()
         labelButton.target = self
         labelButton.action = #selector(showLabelMenu)
 
@@ -661,7 +682,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private func updateButtonAccessibility() {
         expandButton.setAccessibilityLabel(geometry.collapsed ? "Expand note" : "Collapse note")
         colorButton.setAccessibilityRole(.menuButton)
-        colorButton.setAccessibilityLabel("Color and float level")
+        colorButton.setAccessibilityLabel("Color")
         colorButton.setAccessibilityValue(note.color.displayName)
         labelButton.setAccessibilityRole(.menuButton)
         labelButton.setAccessibilityLabel("Labels")
@@ -705,7 +726,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let target: CGFloat = shouldShow ? 1.0 : 0
         // A transparent button still takes clicks; on the collapsed bar they
         // would expand, recolor or archive the note instead of moving it.
-        for button in [archiveButton, expandButton, colorButton, labelButton] {
+        for button in [archiveButton, expandButton, colorButton, pinButton, labelButton] {
             button.isHidden = geometry.collapsed
         }
         if animated {
@@ -714,6 +735,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                 archiveButton.animator().alphaValue = target
                 expandButton.animator().alphaValue = target
                 colorButton.animator().alphaValue = target
+                pinButton.animator().alphaValue = target
                 labelButton.animator().alphaValue = target
                 resizeGrip.animator().alphaValue = target
             }
@@ -721,6 +743,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             archiveButton.alphaValue = target
             expandButton.alphaValue = target
             colorButton.alphaValue = target
+            pinButton.alphaValue = target
             resizeGrip.alphaValue = target
             labelButton.alphaValue = target
         }
@@ -843,6 +866,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // MARK: - Color picker
 
     @objc private func showColorMenu() {
+        let menu = makeColorMenu()
+        let p = NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4)
+        menu.popUp(positioning: nil, at: p, in: colorButton)
+    }
+
+    /// The colour palette: the colours and nothing else.
+    func makeColorMenu() -> NSMenu {
         let menu = NSMenu()
         for color in NoteColor.allCases {
             let item = NSMenuItem(
@@ -856,48 +886,47 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             if color == note.color { item.state = .on }
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        for level in NoteFloatLevel.allCases {
-            let item = NSMenuItem(
-                title: level.displayName,
-                action: #selector(pickFloatLevel(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = level.rawValue
-            if level == note.floatLevel { item.state = .on }
-            menu.addItem(item)
-        }
-
-        let p = NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4)
-        menu.popUp(positioning: nil, at: p, in: colorButton)
+        return menu
     }
 
-    @objc private func pickFloatLevel(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let level = NoteFloatLevel(rawValue: raw) else { return }
-        setFloatLevel(level)
-    }
-
-    var floatLevel: NoteFloatLevel { note.floatLevel }
+    /// Float or Desk on this Mac. It lives in the device layout; the note file is
+    /// not touched.
+    private(set) var floatLevel: NoteFloatLevel
 
     func setFloatLevel(_ level: NoteFloatLevel) {
-        guard level != note.floatLevel else { return }
-        noteDocument.edit { $0.floatLevel = level }
-        applyFloatLevel()
+        guard level != floatLevel else { return }
+        floatLevel = level
+        geometry.level = level
+        layoutStore.update(note.id) { $0.level = level }
+        applyWindowPlacement()
     }
 
-    /// A desktop-level note sits below other apps but above the wallpaper, and
-    /// stops following you across Spaces — it belongs to the desk it's on.
-    private func applyFloatLevel() {
-        guard let window = window else { return }
-        switch note.floatLevel {
-        case .floating:
-            window.level = .floating
-        case .desktop:
-            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        }
-        window.collectionBehavior = NoteWindow.collectionBehavior(for: note.floatLevel)
+    var isTranslucent: Bool { geometry.translucent }
+
+    func setTranslucent(_ translucent: Bool) {
+        guard translucent != geometry.translucent else { return }
+        geometry.translucent = translucent
+        layoutStore.update(note.id) { $0.translucent = translucent }
+        updatePinButton()
+        updateAlpha()
+    }
+
+    /// The menu bar switches and the key state that go with the level.
+    var placement = WindowPlacement() {
+        didSet { if placement != oldValue { applyWindowPlacement() } }
+    }
+
+    private func togglePin() {
+        setFloatLevel(floatLevel == .floating ? .desktop : .floating)
+    }
+
+    private func updatePinButton() {
+        pin.update(level: floatLevel, translucent: geometry.translucent, symbolConfiguration: NoteWindowController.chromeSymbolConfig)
+    }
+
+    private func applyWindowPlacement() {
+        (window as? NoteWindow)?.place(level: floatLevel, placement)
+        updatePinButton()
     }
 
     @objc private func pickColor(_ sender: NSMenuItem) {
@@ -925,7 +954,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         // Chrome paints itself on the note's paper, so nothing here follows
         // the system appearance on its own.
-        for button in [expandButton, archiveButton, colorButton, labelButton] {
+        for button in [expandButton, archiveButton, colorButton, pinButton, labelButton] {
             button.contentTintColor = NoteWindowController.chromeColor
         }
         dateLabel.textColor = Appearance.secondaryInk
@@ -1019,11 +1048,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        placement.raisedWhileKey = true
         updateAlpha()
         updateChromeVisibility()
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        placement.raisedWhileKey = false
         // A hotkey misfire leaves an untouched empty note on the desk forever.
         // Sweep it up when focus moves on, but only if nothing was ever typed.
         if isAbandonedCapture {
@@ -1051,7 +1082,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let isKey = window.isKeyWindow
         let active = !geometry.collapsed || isKey || isHovering
         let faded = !active && Appearance.allowsFadedNotes
-        let target: CGFloat = faded ? NoteWindowController.blurAlpha : NoteWindowController.activeAlpha
+        let target: CGFloat = faded
+            ? NoteWindowController.blurAlpha
+            : min(NoteWindowController.activeAlpha, NoteWindow.translucencyAlpha(
+                translucent: geometry.translucent, engaged: isKey || isHovering))
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = Appearance.animationDuration(0.18)
             window.animator().alphaValue = target

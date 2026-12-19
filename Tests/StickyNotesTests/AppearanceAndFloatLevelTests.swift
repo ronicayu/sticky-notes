@@ -168,10 +168,44 @@ final class NoteFloatLevelTests: XCTestCase {
         XCTAssertEqual(Note.makeNew(frame: CGRect(x: 0, y: 0, width: 240, height: 200)).floatLevel, .floating)
     }
 
-    func testFloatLevelSurvivesASaveAndLoad() throws {
+    private func handWrittenDeskNote(in store: NoteStore) throws -> URL {
+        let url = store.activeURL.appendingPathComponent("desk.md")
+        let raw = """
+        ---
+        id: 3F2504E0-4F89-11D3-9A0C-0305E82C3301
+        title: On the desk
+        color: blue
+        labels: []
+        width: 240.00
+        height: 200.00
+        float: desktop
+        created: 2026-01-01T00:00:00Z
+        updated: 2026-01-01T00:00:00Z
+        ---
+
+        body
+        """
+        try raw.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    func testAFloatLineInAFileIsReadAsTheFirstLevel() throws {
         let store = NoteStore(rootURL: root)
-        store.save(note(floatLevel: .desktop))
+        _ = try handWrittenDeskNote(in: store)
         XCTAssertEqual(try XCTUnwrap(store.loadActive().first).floatLevel, .desktop)
+    }
+
+    func testEditingAndSavingADeskNoteKeepsItsFloatLineUntouched() throws {
+        let store = NoteStore(rootURL: root)
+        let url = try handWrittenDeskNote(in: store)
+        var note = try XCTUnwrap(store.loadActive().first)
+        note.content = "body, edited"
+        note.floatLevel = .floating
+        store.save(note)
+
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertEqual(text.components(separatedBy: "\n").filter { $0.hasPrefix("float:") }, ["float: desktop"])
+        XCTAssertTrue(text.contains("body, edited"))
     }
 
     /// Notes written before the field existed have to keep opening.
@@ -205,18 +239,11 @@ final class NoteFloatLevelTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.loadActive().first).floatLevel, .floating)
     }
 
-    func testFloatLevelIsWrittenToFrontmatter() throws {
+    func testANewNoteGetsNoFloatLine() throws {
         let store = NoteStore(rootURL: root)
         store.save(note(floatLevel: .desktop))
         let file = try XCTUnwrap(try FileManager.default
             .contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
-        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("float: desktop"))
-    }
-
-    func testEveryLevelHasADisplayName() {
-        for level in NoteFloatLevel.allCases {
-            XCTAssertFalse(level.displayName.isEmpty)
-            XCTAssertEqual(NoteFloatLevel(rawValue: level.rawValue), level)
-        }
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("float:"))
     }
 }

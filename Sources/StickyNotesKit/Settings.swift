@@ -30,6 +30,9 @@ final class Settings {
         static let hiddenLabels = "hiddenLabels"
         static let bodyFontSize = "bodyFontSize"
         static let showMarkdownSource = "showMarkdownSource"
+        static let showOverFullScreenApps = "showOverFullScreenApps"
+        static let hideWhileScreenSharing = "hideWhileScreenSharing"
+        static let nonActivatingNotePanels = "nonActivatingNotePanels"
     }
 
     var useICloud: Bool {
@@ -117,6 +120,26 @@ final class Settings {
 
     static func clampFontSize(_ size: CGFloat) -> CGFloat {
         min(max(size, minBodyFontSize), maxBodyFontSize)
+    }
+
+    /// Whether floating notes show over full-screen apps. On unless the person
+    /// turned it off.
+    var showOverFullScreenApps: Bool {
+        get { defaults.object(forKey: Keys.showOverFullScreenApps) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showOverFullScreenApps) }
+    }
+
+    /// Whether note windows are left out of screen sharing and recordings.
+    var hideWhileScreenSharing: Bool {
+        get { defaults.bool(forKey: Keys.hideWhileScreenSharing) }
+        set { defaults.set(newValue, forKey: Keys.hideWhileScreenSharing) }
+    }
+
+    /// Prototype, off, with no switch in the app: `defaults write` the key to try
+    /// note panels that do not activate the app.
+    var nonActivatingNotePanels: Bool {
+        get { defaults.bool(forKey: Keys.nonActivatingNotePanels) }
+        set { defaults.set(newValue, forKey: Keys.nonActivatingNotePanels) }
     }
 
     /// Color applied to a newly-created note. Defaults to yellow.

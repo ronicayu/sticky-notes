@@ -25,6 +25,8 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     private let closeButton: NSButton
     private let collapseButton: NSButton
     private let colorButton: NSButton
+    private let pin = PinControl()
+    private let pinButton: NSButton
     private let backgroundView: HoverTrackingView
     /// The Markdown editor this window hosts. Its pasted images go to the same
     /// attachments folder as everyone else's, although the daily note itself is
@@ -34,6 +36,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     private let scrollView: NSScrollView
 
     private var fileWatcher: FileWatcher?
+    private var isHovering = false
 
     /// Height used when expanding back from a collapsed state. Captured at
     /// collapse time, since while collapsed the live window frame is just
@@ -58,6 +61,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         self.clock = clock
         self.dailyDocument = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         self.state = DailyNote.loadState(settings: settings)
+        self.state.width = max(state.width, Double(NoteWindow.minimumWidth))
         self.preCollapseHeight = max(CGFloat(state.height), DailyNoteWindowController.minimumExpandedHeight)
 
         let displayHeight: CGFloat = state.collapsed
@@ -79,7 +83,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
                 self.preCollapseHeight = frame.size.height
             }
         }
-        let window = NoteWindow(contentRect: frame)
+        let window = NoteWindow(contentRect: frame, nonActivating: settings.nonActivatingNotePanels)
 
         backgroundView = HoverTrackingView(frame: .zero)
         backgroundView.wantsLayer = true
@@ -110,6 +114,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             tooltip: "Change color"
         )
 
+        pinButton = pin.button
         editor = MarkdownEditorController(store: store, clock: clock, options: .daily)
 
         scrollView = NSScrollView()
@@ -135,6 +140,14 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         colorButton.setAccessibilityRole(.menuButton)
         colorButton.setAccessibilityLabel("Color")
         colorButton.setAccessibilityValue(state.color.displayName)
+        pin.onToggleFloat = { [weak self] in self.map { $0.setFloatLevel($0.state.level == .floating ? .desktop : .floating) } }
+        pin.onToggleTranslucent = { [weak self] in self.map { $0.setTranslucent(!$0.state.translucent) } }
+        applyWindowPlacement()
+        updateAlpha()
+        backgroundView.onHoverChange = { [weak self] hovering in
+            self?.isHovering = hovering
+            self?.updateAlpha()
+        }
         dragZone.delegate = self
 
         dailyDocument.isEditing = { [weak self] in
@@ -197,6 +210,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         backgroundView.addSubview(closeButton)
         backgroundView.addSubview(collapseButton)
         backgroundView.addSubview(colorButton)
+        backgroundView.addSubview(pinButton)
         backgroundView.addSubview(scrollView)
 
         window.contentView = content
@@ -212,7 +226,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             dragZone.heightAnchor.constraint(equalToConstant: DailyNoteWindowController.chromeHeight),
 
             dateLabel.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 30),
-            dateLabel.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor, constant: -8),
+            dateLabel.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -8),
             dateLabel.topAnchor.constraint(equalTo: dragZone.topAnchor),
             dateLabel.bottomAnchor.constraint(equalTo: dragZone.bottomAnchor),
 
@@ -230,6 +244,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             colorButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
             colorButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
             colorButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+
+            pinButton.trailingAnchor.constraint(equalTo: colorButton.leadingAnchor),
+            pinButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            pinButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             scrollView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 6),
             scrollView.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -6),
@@ -254,7 +273,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     @objc private func applyAppearanceColors() {
         backgroundView.layer?.backgroundColor = NSColor(hex: state.color.bodyHex)?.cgColor
         dateLabel.textColor = Appearance.chromeInk
-        for button in [closeButton, collapseButton, colorButton] {
+        for button in [closeButton, collapseButton, colorButton, pinButton] {
             button.contentTintColor = Appearance.chromeInk
         }
         editor.applyColors()
@@ -310,6 +329,12 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     var color: NoteColor { state.color }
 
     @objc private func showColorMenu() {
+        let menu = makeColorMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4), in: colorButton)
+    }
+
+    /// The colour palette: the colours and nothing else.
+    func makeColorMenu() -> NSMenu {
         let menu = NSMenu()
         for color in NoteColor.allCases {
             let item = NSMenuItem(title: color.displayName, action: #selector(pickColor(_:)), keyEquivalent: "")
@@ -319,7 +344,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             if color == state.color { item.state = .on }
             menu.addItem(item)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4), in: colorButton)
+        return menu
     }
 
     @objc private func pickColor(_ sender: NSMenuItem) {
@@ -334,6 +359,50 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         colorButton.setAccessibilityValue(color.displayName)
         backgroundView.layer?.backgroundColor = NSColor(hex: color.bodyHex)?.cgColor
         DailyNote.saveState(state, settings: settings)
+    }
+
+    /// Float or Desk on this Mac, kept with the window's other per-device state.
+    var floatLevel: NoteFloatLevel { state.level }
+
+    func setFloatLevel(_ level: NoteFloatLevel) {
+        guard level != state.level else { return }
+        state.level = level
+        DailyNote.saveState(state, settings: settings)
+        applyWindowPlacement()
+    }
+
+    var isTranslucent: Bool { state.translucent }
+
+    func setTranslucent(_ translucent: Bool) {
+        guard translucent != state.translucent else { return }
+        state.translucent = translucent
+        DailyNote.saveState(state, settings: settings)
+        updatePinButton()
+        updateAlpha()
+    }
+
+    var placement = WindowPlacement() {
+        didSet { if placement != oldValue { applyWindowPlacement() } }
+    }
+
+    private func updatePinButton() {
+        pin.update(level: state.level, translucent: state.translucent, symbolConfiguration: NoteWindowController.chromeSymbolConfig)
+    }
+
+    private func applyWindowPlacement() {
+        (window as? NoteWindow)?.place(level: state.level, placement)
+        updatePinButton()
+    }
+
+    private func updateAlpha() {
+        guard let window = window else { return }
+        let target = NoteWindow.translucencyAlpha(
+            translucent: state.translucent, engaged: window.isKeyWindow || isHovering
+        )
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Appearance.animationDuration(0.18)
+            window.animator().alphaValue = target
+        }
     }
 
     /// Re-resolve the URL when the user changes the pattern at runtime.
@@ -509,7 +578,14 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         }
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        placement.raisedWhileKey = true
+        updateAlpha()
+    }
+
     func windowDidResignKey(_ notification: Notification) {
+        placement.raisedWhileKey = false
+        updateAlpha()
         editor.endComposition()
         dailyDocument.blur()
     }

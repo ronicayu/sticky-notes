@@ -24,6 +24,8 @@ import KeyboardShortcuts
     private var storageWarningItem: NSMenuItem!
     private var showLabelsItem: NSMenuItem!
     private(set) var statusSourceItem: NSMenuItem!
+    private var overFullScreenItem: NSMenuItem!
+    private var hideWhileSharingItem: NSMenuItem!
 
     init(
         store: NoteStore,
@@ -199,6 +201,18 @@ import KeyboardShortcuts
         showLabelsItem = NSMenuItem(title: "Show Labels", action: nil, keyEquivalent: "")
         notesMenu.addItem(showLabelsItem)
 
+        notesMenu.addItem(.separator())
+        add("Float All Notes", #selector(DeskController.floatAll), target: desk, to: notesMenu)
+        add("Put All Notes on Desk", #selector(DeskController.deskAll), target: desk, to: notesMenu)
+        overFullScreenItem = add(
+            "Show Over Full-Screen Apps", #selector(DeskController.toggleShowOverFullScreen), target: desk, to: notesMenu
+        )
+        hideWhileSharingItem = add(
+            "Hide Notes While Screen Sharing", #selector(DeskController.toggleHideWhileScreenSharing),
+            target: desk, to: notesMenu
+        )
+        notesMenu.addItem(.separator())
+
         let arrangeItem = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
         let arrangeMenu = NSMenu()
         add("Grid", #selector(DeskController.arrangeGrid), target: desk, to: arrangeMenu)
@@ -246,6 +260,9 @@ import KeyboardShortcuts
         hideAllItem.title = desk.notesHidden ? "Show All Notes" : "Hide All Notes"
         hideAllItem.isEnabled = desk.hasWindows
         statusSourceItem.state = desk.showsMarkdownSource ? .on : .off
+
+        overFullScreenItem.state = settings.showOverFullScreenApps ? .on : .off
+        hideWhileSharingItem.state = settings.hideWhileScreenSharing ? .on : .off
 
         // Rebuilt on open so newly added labels appear without a relaunch.
         showLabelsItem.submenu = makeLabelVisibilityMenu()

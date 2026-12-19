@@ -202,7 +202,7 @@ import AppKit
             placing: { [weak self] size in
                 self?.nextNoteFrame(size: size) ?? NoteWindowController.placeOnPointerScreen(size: size)
             },
-            clock: clock, scheduler: scheduler
+            clock: clock, scheduler: scheduler, nonActivatingPanel: settings.nonActivatingNotePanels
         ) { [weak self] id in
             guard let self = self else { return }
             self.windowControllers.removeValue(forKey: id)
@@ -213,6 +213,7 @@ import AppKit
         controller.onArchived = { [weak self] archived in
             self?.offerUndoForArchive(of: archived)
         }
+        controller.placement = windowPlacement
         controller.motionDuration = { [weak self] length in self?.motionDuration(length) ?? 0 }
         controller.archiveDestination = { [weak self] in self?.menuBarIconFrame?() }
         controller.onCollapsed = { [weak self] in self?.welcome.did(.collapse) }
@@ -754,7 +755,56 @@ import AppKit
             recovery.writeDaily(body: body, day: day)
         }
         controller.activateApp = { [weak self] in self?.activateApp() }
+        controller.placement = windowPlacement
         return controller
+    }
+
+    // MARK: - Float and Desk for every note
+
+    /// Put every note, and the daily note, at `level`. Nothing is written to a note file.
+    func setAllFloatLevels(_ level: NoteFloatLevel) {
+        for controller in windowControllers.values { controller.setFloatLevel(level) }
+        if let daily = dailyNoteController {
+            daily.setFloatLevel(level)
+        } else if canShowDailyNote {
+            // No window yet: the stored state is what it opens with.
+            var state = DailyNote.loadState(settings: settings, dataless: dataless)
+            state.level = level
+            DailyNote.saveState(state, settings: settings)
+        }
+    }
+
+    @objc func floatAll() { setAllFloatLevels(.floating) }
+    @objc func deskAll() { setAllFloatLevels(.desktop) }
+
+    /// Flip "Show Over Full-Screen Apps" and apply it to every window now.
+    @objc func toggleShowOverFullScreen() {
+        settings.showOverFullScreenApps.toggle()
+        applyWindowOptions()
+    }
+
+    /// Flip "Hide Notes While Screen Sharing" and apply it to every window now.
+    @objc func toggleHideWhileScreenSharing() {
+        settings.hideWhileScreenSharing.toggle()
+        applyWindowOptions()
+    }
+
+    private func applyWindowOptions() {
+        func updated(_ current: WindowPlacement) -> WindowPlacement {
+            var placement = windowPlacement
+            placement.raisedWhileKey = current.raisedWhileKey
+            return placement
+        }
+        for controller in windowControllers.values { controller.placement = updated(controller.placement) }
+        if let daily = dailyNoteController { daily.placement = updated(daily.placement) }
+    }
+
+    /// The two menu bar switches as a window placement. A window that is key keeps
+    /// its own raised state.
+    private var windowPlacement: WindowPlacement {
+        WindowPlacement(
+            overFullScreen: settings.showOverFullScreenApps, hiddenFromScreenSharing: settings.hideWhileScreenSharing
+        )
     }
 
     func restoreDailyNoteIfNeeded() {

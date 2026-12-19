@@ -207,7 +207,7 @@ import XCTest
         }
         walk(try XCTUnwrap(controller.window?.contentView))
 
-        XCTAssertEqual(found, 3, "expected the hide, collapse and colour buttons")
+        XCTAssertEqual(found, 4, "expected the hide, collapse, pin and colour buttons")
     }
 
     func testTheWindowHasAColourButtonAndPickingAColourIsSaved() throws {
@@ -233,7 +233,7 @@ import XCTest
         withExtendedLifetime(noteMenu) {}
     }
 
-    func testFindAndCollapseAreAvailableInTheDailyNoteButLabelsAndFloatAreNot() throws {
+    func testFindFloatTranslucentAndCollapseAreAvailableInTheDailyNoteButLabelsAreNot() throws {
         let controller = makeController()
         let scroll = try XCTUnwrap(controller.textView.enclosingScrollView)
         let (noteMenu, menu) = menu(for: controller)
@@ -243,7 +243,8 @@ import XCTest
         }
         XCTAssertTrue(try enabled("Find in Note"))
         XCTAssertFalse(try enabled("Labels…"))
-        XCTAssertFalse(try enabled("Float on Top"))
+        XCTAssertTrue(try enabled("Float on Top"))
+        XCTAssertTrue(try enabled("Translucent"))
 
         try perform("Find in Note", in: menu)
         XCTAssertTrue(scroll.isFindBarVisible)
