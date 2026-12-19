@@ -300,7 +300,7 @@ enum DailyNote {
             guard fm.fileExists(atPath: original.path),
                   let duplicateBody = dataless.readText(duplicate),
                   case let .bytes(originalData) = dataless.read(original),
-                  let originalBody = String(data: originalData, encoding: .utf8)
+                  let originalBody = UTF8Text.decode(originalData)
             else { continue }
 
             let merged = ConflictResolver.mergeBodies(

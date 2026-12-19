@@ -2357,7 +2357,7 @@ final class NoteStore {
     private func note(from data: Data, at url: URL) -> Note? {
         // Decoding drops a byte-order mark, so it is put back in front of the text for the
         // parser, which keeps it apart from the note and writes it back.
-        String(data: data, encoding: .utf8).flatMap {
+        UTF8Text.decode(data).flatMap {
             parseMarkdown(
                 (data.starts(with: Self.byteOrderMarkBytes) ? "\u{FEFF}" : "") + $0,
                 fallbackId: idFromFilename(url) ?? stableId(for: url))
@@ -2664,7 +2664,7 @@ final class NoteStore {
     /// else, if the file is still what was read.
     private func reassignId(of url: URL, expecting snapshot: NoteSnapshot) -> Bool {
         guard let data = try? Data(contentsOf: url), Fingerprint(of: data) == snapshot.fingerprint,
-              let text = String(data: data, encoding: .utf8) else { return false }
+              let text = UTF8Text.decode(data) else { return false }
         let newId = UUID()
         guard let rewritten = MarkdownFile.replacingValue(ofKey: "id", in: text, with: newId.uuidString) else {
             return false
@@ -2800,7 +2800,7 @@ final class NoteStore {
     /// untouched (a later release removes them), and `legacyValues` reads them
     /// from there. `float` is only the first level a Mac gives a note it has no
     /// layout for.
-    static let byteOrderMarkBytes: [UInt8] = [0xEF, 0xBB, 0xBF]
+    static let byteOrderMarkBytes = UTF8Text.byteOrderMark
 
     private static let ownedFrontmatterKeys: Set<String> = [
         "id", "title", "color", "labels", "width", "height", "created", "updated"

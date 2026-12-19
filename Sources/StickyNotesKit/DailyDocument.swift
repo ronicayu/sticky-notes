@@ -65,7 +65,7 @@ final class DailyFile: NoteRepository {
             let present = FileManager.default.fileExists(atPath: url.path) || Self.hasICloudPlaceholder(for: url)
             return present ? .unreadable : .missing
         }
-        guard let body = String(data: data, encoding: .utf8) else { return .unreadable }
+        guard let body = UTF8Text.decode(data) else { return .unreadable }
         return .file(data, body)
     }
 

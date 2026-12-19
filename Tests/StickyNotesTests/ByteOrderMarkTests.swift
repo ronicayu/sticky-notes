@@ -33,6 +33,13 @@ final class ByteOrderMarkTests: XCTestCase {
         XCTAssertTrue(MarkdownFile.serialize(document).hasPrefix("\u{FEFF}---\n"))
     }
 
+    func testDecodingDropsOneLeadingMarkOnEveryMacOSVersion() {
+        XCTAssertEqual(UTF8Text.decode(Data(mark + Array("a".utf8))), "a")
+        XCTAssertEqual(UTF8Text.decode(Data(mark + mark + Array("a".utf8))), "\u{FEFF}a")
+        XCTAssertEqual(UTF8Text.decode(Data("a\u{FEFF}".utf8)), "a\u{FEFF}")
+        XCTAssertNil(UTF8Text.decode(Data([0x61, 0xFF])))
+    }
+
     func testANoteFileWithAMarkIsSavedWithTheMarkAndTheEditedBodyOnly() throws {
         let id = UUID()
         let original = "---\nid: \(id.uuidString)\ntitle: \"Plan\"\ncolor: blue\n---\n\nfirst line\n"
