@@ -1,0 +1,203 @@
+------------------------------ MODULE IdleMacs -------------------------------
+\* Model (c): one sticky note in an iCloud vault that two Macs have open. Mac A is
+\* typed on. Mac B shows the same note and the person never touches it there.
+\* Both Macs run the same conflict sweep and duplicate heal; each has its own write
+\* lineage (WriteLineage is machine-local: B has never written the note, so its
+\* lineage is empty and it cannot tell A's older saves from another writer's text).
+\*
+\* Owner's rule: a Mac where the person has not edited a note never writes its file
+\* (NoWriteWithoutLocalEdit). Writing includes the merge and the removal of the
+\* conflict versions, which iCloud also uploads. ALLOW_OLD_IDLE_WRITES = TRUE brings
+\* back the code before that rule: an idle Mac resolves like a Mac that was typed on.
+\*
+\* This module is separate from NoteDocument.tla on purpose: a second app instance in
+\* that model would multiply every config's state space. It reuses the text operators
+\* of LineMerge.tla. The merge rule of the Mac that was typed on is a reduction of the
+\* sweep of NoteDocument.tla (an own older version is dropped, the file or the version
+\* wins by date), which that model checks in full.
+\*
+\* Text: "a", "b" lines A typed; "r" replaces the first line; "y" a line B typed
+\* (ALLOW_B_TYPES); "D" a "Conflicted copy" divider.
+
+EXTENDS LineMerge, FiniteSets, Naturals, Sequences
+
+CONSTANTS
+  ALLOW_OLD_IDLE_WRITES,   \* TRUE: B sweeps and heals with writes although nobody typed there
+  ALLOW_B_TYPES,           \* the person later types one line on B
+  ALLOW_SELF_CONFLICT,     \* iCloud keeps an older save of A as a conflict version (hypothesis H1)
+  ALLOW_DUPLICATE,         \* iCloud makes a numbered duplicate holding an older save of A
+  MAX_FAULTS,              \* how often iCloud keeps an older save or a numbered duplicate
+  MAX_CONFLICTS            \* how many uploads from a stale revision iCloud turns into a conflict version
+
+Macs == {"A", "B"}
+NoVer == [has |-> FALSE, txt |-> <<>>, kind |-> "none"]
+
+VARIABLES
+  file,      \* [Macs -> body]  the note file as that Mac has it
+  rev,       \* [Macs -> Nat]   cloud revision the file derives from
+  dirty,     \* [Macs -> BOOLEAN]  written locally, not uploaded yet
+  cloud, crev,
+  cv,        \* the one other version iCloud keeps (conflict version or numbered duplicate)
+  seen,      \* [Macs -> BOOLEAN]  the Mac has heard of cv
+  lin, linNew,  \* WriteLineage per Mac: bodies it wrote, and the newest
+  edited,    \* [Macs -> BOOLEAN]  the person edited the note on that Mac
+  resolved,  \* [Macs -> BOOLEAN]  the Mac's write also marks the seen version resolved and removes it
+  idleWrite, \* some Mac wrote the file with no local edit
+  typed, used, faults, nconf
+
+vars == <<file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+
+Init ==
+  /\ file = [m \in Macs |-> <<>>] /\ rev = [m \in Macs |-> 0] /\ dirty = [m \in Macs |-> FALSE]
+  /\ cloud = <<>> /\ crev = 0 /\ cv = NoVer /\ seen = [m \in Macs |-> FALSE]
+  /\ lin = [m \in Macs |-> IF m = "A" THEN {<<>>} ELSE {}]
+  /\ linNew = [m \in Macs |-> <<>>]
+  /\ edited = [m \in Macs |-> m = "A"] /\ resolved = [m \in Macs |-> FALSE]
+  /\ idleWrite = FALSE /\ typed = {} /\ used = {} /\ faults = 0 /\ nconf = 0
+
+\* A write by Mac m: the file changes, the lineage records it, the upload is pending.
+WriteBody(m, b) ==
+  /\ file' = [file EXCEPT ![m] = b] /\ dirty' = [dirty EXCEPT ![m] = TRUE]
+  /\ lin' = [lin EXCEPT ![m] = @ \cup {b}] /\ linNew' = [linNew EXCEPT ![m] = b]
+  /\ idleWrite' = (idleWrite \/ ~edited[m])
+
+\* NoteStore.resolveConflict / DailyNote.healDuplicates, for the version cv: result of the
+\* merge on Mac m. `cvWins`: the version is the newer by date.
+Merged(m, cvWins) ==
+  LET f == file[m]  c == cv.txt  nw == linNew[m]
+      dropOwn == lin[m] # {} /\ c \in lin[m] /\ c # nw /\ Covered(nw, f)
+      w == IF cvWins THEN c ELSE f
+      l == IF cvWins THEN f ELSE c
+  IN IF dropOwn \/ c = f THEN f ELSE MergeVersions(w, l, FALSE, TRUE).c
+
+\* What the person sees on a Mac that merges in memory only.
+View(m) == IF cv.has /\ seen[m] THEN Merged(m, FALSE) ELSE file[m]
+
+\* Versions a Mac may process: it is up to date with the cloud and has nothing to upload.
+Settled(m) == ~dirty[m] /\ rev[m] = crev
+
+\* The sweep (kind conflict) and the heal (kind duplicate) run at launch, on file events and
+\* on timers: any time the Mac has heard of the version. The owner's rule says an idle Mac
+\* does not write; a Mac with a local edit resolves as before.
+MayResolve(m) == edited[m] \/ ALLOW_OLD_IDLE_WRITES
+
+Resolve(m, kindIsDup) ==
+  /\ cv.has /\ seen[m] /\ (cv.kind = "dup") = kindIsDup /\ Settled(m) /\ MayResolve(m)
+  /\ \E cvWins \in BOOLEAN :
+       LET r == Merged(m, cvWins) IN
+       IF r = file[m]
+         THEN \* nothing to write; removing the version is still a change iCloud uploads
+              /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
+              /\ idleWrite' = (idleWrite \/ ~edited[m])
+              /\ UNCHANGED <<file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, typed, used, faults, nconf>>
+         ELSE /\ WriteBody(m, r)
+              /\ resolved' = [resolved EXCEPT ![m] = TRUE]
+              /\ UNCHANGED <<rev, cloud, crev, cv, seen, edited, typed, used, faults, nconf>>
+
+Sweep(m) == Resolve(m, FALSE)
+Heal(m)  == Resolve(m, TRUE)
+
+\* The person types on Mac m. A types a, then b, or replaces the first line by r. B (if the
+\* person ever uses it) appends y to the merged text it shows; the save writes that merge,
+\* marks the versions resolved and removes them.
+TypeA ==
+  /\ \/ /\ "a" \notin used
+        /\ file["A"] = <<>>
+        /\ WriteBody("A", <<"a">>) /\ typed' = typed \cup {"a"} /\ used' = used \cup {"a"}
+     \/ /\ "b" \notin used /\ "a" \in used
+        /\ WriteBody("A", Append(file["A"], "b")) /\ typed' = typed \cup {"b"} /\ used' = used \cup {"b"}
+     \/ /\ "r" \notin used /\ file["A"] # <<>> /\ file["A"][1] = "a"
+        /\ WriteBody("A", <<"r">> \o TailOf(file["A"], <<"a">>))
+        /\ typed' = (typed \ {"a"}) \cup {"r"} /\ used' = used \cup {"r"}
+  /\ UNCHANGED <<rev, cloud, crev, cv, seen, edited, resolved, faults, nconf>>
+
+TypeB ==
+  /\ ALLOW_B_TYPES /\ "y" \notin used
+  /\ edited' = [edited EXCEPT !["B"] = TRUE]
+  /\ LET body == Append(View("B"), "y")
+         versionsIn == cv.has /\ seen["B"]
+     IN /\ file' = [file EXCEPT !["B"] = body] /\ dirty' = [dirty EXCEPT !["B"] = TRUE]
+        /\ lin' = [lin EXCEPT !["B"] = @ \cup {body}] /\ linNew' = [linNew EXCEPT !["B"] = body]
+        /\ resolved' = [resolved EXCEPT !["B"] = versionsIn]
+  /\ idleWrite' = idleWrite
+  /\ typed' = typed \cup {"y"} /\ used' = used \cup {"y"}
+  /\ UNCHANGED <<rev, cloud, crev, cv, seen, faults, nconf>>
+
+\* iCloud ------------------------------------------------------------------------------
+Upload(m) ==
+  /\ dirty[m]
+  /\ IF rev[m] = crev
+       THEN /\ cloud' = file[m] /\ crev' = crev + 1
+            /\ rev' = [rev EXCEPT ![m] = crev + 1] /\ dirty' = [dirty EXCEPT ![m] = FALSE]
+            /\ IF resolved[m] THEN /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
+                              ELSE UNCHANGED <<cv, seen>>
+            /\ resolved' = [resolved EXCEPT ![m] = FALSE]
+            /\ UNCHANGED <<file, lin, linNew, edited, idleWrite, typed, used, faults, nconf>>
+       ELSE \* both Macs wrote from different revisions: iCloud keeps one as the file, the other
+            \* as a conflict version (one version at a time: the upload waits while one exists)
+            /\ ~cv.has /\ nconf < MAX_CONFLICTS /\ nconf' = nconf + 1
+            /\ \E localWins \in BOOLEAN :
+                 /\ cloud' = IF localWins THEN file[m] ELSE cloud
+                 /\ cv' = [has |-> TRUE, kind |-> "conflict", txt |-> IF localWins THEN cloud ELSE file[m]]
+                 /\ rev' = [rev EXCEPT ![m] = IF localWins THEN crev + 1 ELSE rev[m]]
+            /\ crev' = crev + 1 /\ dirty' = [dirty EXCEPT ![m] = FALSE]
+            /\ seen' = [x \in Macs |-> FALSE] /\ resolved' = [resolved EXCEPT ![m] = FALSE]
+            /\ UNCHANGED <<file, lin, linNew, edited, idleWrite, typed, used, faults>>
+
+\* WriteLineage.adopted: taking over text that lacks lines of the old text ends the lineage
+\* (an earlier own save may then hold the only copy of those lines).
+Download(m) ==
+  /\ ~dirty[m] /\ rev[m] < crev
+  /\ file' = [file EXCEPT ![m] = cloud] /\ rev' = [rev EXCEPT ![m] = crev]
+  /\ lin' = IF Covered(file[m], cloud) THEN lin ELSE [lin EXCEPT ![m] = {}]
+  /\ UNCHANGED <<dirty, cloud, crev, cv, seen, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+
+SeeVersion(m) ==
+  /\ cv.has /\ ~seen[m] /\ seen' = [seen EXCEPT ![m] = TRUE]
+  /\ UNCHANGED <<file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+
+\* H1: iCloud keeps an older save of A (the other kind: a numbered duplicate).
+OlderOwnSave(kind) ==
+  /\ faults < MAX_FAULTS /\ ~cv.has
+  /\ \E e \in lin["A"] :
+       /\ e # <<>> /\ e # cloud /\ e # linNew["A"]
+       /\ cv' = [has |-> TRUE, kind |-> kind, txt |-> e]
+  /\ faults' = faults + 1 /\ seen' = [x \in Macs |-> FALSE]
+  /\ UNCHANGED <<file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, idleWrite, typed, used, nconf>>
+
+SelfConflict == ALLOW_SELF_CONFLICT /\ OlderOwnSave("conflict")
+Duplicate    == ALLOW_DUPLICATE /\ OlderOwnSave("dup")
+
+Next ==
+  \/ TypeA \/ TypeB \/ SelfConflict \/ Duplicate
+  \/ \E m \in Macs : Upload(m) \/ Download(m) \/ SeeVersion(m) \/ Sweep(m) \/ Heal(m)
+
+Spec == Init /\ [][Next]_vars
+Fairness == \A m \in Macs : WF_vars(Upload(m)) /\ WF_vars(Download(m)) /\ WF_vars(SeeVersion(m))
+                            /\ WF_vars(Sweep(m)) /\ WF_vars(Heal(m))
+LiveSpec == Spec /\ Fairness
+
+-----------------------------------------------------------------------------
+\* Rules
+
+TypeOK ==
+  /\ cv.kind \in {"none", "conflict", "dup"} /\ idleWrite \in BOOLEAN
+  /\ \A m \in Macs : Toks(file[m]) \subseteq {"a", "b", "r", "y", "D"}
+
+\* The owner's rule: a Mac where nobody edited the note never writes its file.
+NoWriteWithoutLocalEdit == ~idleWrite
+
+\* The owner's scenario: A types, B is idle, iCloud syncs with delays. No file ever holds a
+\* "Conflicted copy" block: no writer except A and the iCloud versions of A's own saves exist.
+NoConflictBlock ==
+  /\ "D" \notin Toks(cloud)
+  /\ \A m \in Macs : "D" \notin Toks(file[m])
+
+\* Every line typed is in a file, the cloud, or the version iCloud keeps.
+TypedTextKept ==
+  typed \subseteq (Toks(cloud) \cup Toks(file["A"]) \cup Toks(file["B"]) \cup Toks(cv.txt))
+
+\* A version iCloud keeps is eventually resolved: A was typed on, so A resolves it.
+VersionsResolved == [](cv.has => <>(~cv.has))
+
+=============================================================================

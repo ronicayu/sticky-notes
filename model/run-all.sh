@@ -12,12 +12,13 @@ mkdir "$out"
 one() {  # one CONFIG-FILE: model check with the right spec and view
   f=$1; n=${f%.cfg}
   case "$f" in
+    *idle*) $R IdleMacs.tla --config "$f" --out "$out/$n" > /dev/null 2>&1 || true ;;
     d-*|regress-daily-*) $R DailyDocument.tla --config "$f" --view daily-doc-view.mjs --out "$out/$n" > /dev/null 2>&1 || true ;;
     *) $R NoteDocument.tla --config "$f" --view note-doc-view.mjs --out "$out/$n" > /dev/null 2>&1 || true ;;
   esac
 }
 base() {  # base CONFIG-FILE: the same config with every ALLOW_OLD_* = FALSE must hold
-  f=$1; spec=NoteDocument.tla; case "$f" in regress-daily-*) spec=DailyDocument.tla;; esac
+  f=$1; spec=NoteDocument.tla; case "$f" in regress-daily-*) spec=DailyDocument.tla;; *idle*) spec=IdleMacs.tla;; esac
   dir=/tmp/statechart-base-check/${f%.cfg}; mkdir -p "$dir"; cp "$spec" LineMerge.tla "$dir/"
   sed -E 's/^(  ALLOW_OLD_[A-Z_]+) = TRUE/\1 = FALSE/' "$f" > "$dir/$f"
   if (cd "$dir" && "$JAVA" -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -workers 2 -config "$f" "$spec" 2>&1 \
