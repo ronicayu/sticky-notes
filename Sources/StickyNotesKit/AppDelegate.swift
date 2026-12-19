@@ -11,8 +11,11 @@ import AppKit
     public convenience override init() {
         let settings = Settings(defaults: .standard)
         WriteLineage.useFile(settings.writeLineageURL)
+        let root = settings.preferredStorageRoot
+        TrashLedger.useFile(
+            settings.trashLedgerURL, seedingFrom: root.appendingPathComponent(".trash", isDirectory: true))
         self.init(
-            store: NoteStore(rootURL: settings.preferredStorageRoot),
+            store: NoteStore(rootURL: root),
             settings: settings,
             clock: SystemClock()
         )

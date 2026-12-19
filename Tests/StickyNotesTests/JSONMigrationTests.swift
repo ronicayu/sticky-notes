@@ -187,6 +187,8 @@ final class JSONMigrationTests: XCTestCase {
 
         XCTAssertEqual(store.loadTrashed().map(\.id), [note.id])
         XCTAssertEqual(try files(".trash", ext: "json").count, 0)
+        // This Mac put the note in its trash.
+        for converted in try files(".trash", ext: "md") { TrashLedger.record(converted) }
         XCTAssertEqual(store.purgeExpiredTrash(), 0)
         XCTAssertEqual(store.loadTrashed().count, 1)
 
@@ -449,8 +451,14 @@ final class JSONMigrationTests: XCTestCase {
             [NoteStore.ConflictVersionHandle(url: copy, markResolved: { resolved = true })]
         }
 
+        // The conversion is not an edit of the person's: the text is shown, not written.
         XCTAssertEqual(store.resolveConflicts(), 1)
+        XCTAssertFalse(resolved)
+        let shown = try XCTUnwrap(store.loadActive().first)
+        XCTAssertTrue(shown.content.contains("written on the other Mac"))
 
+        store.save(shown)
+        store.resolveConflicts()
         XCTAssertTrue(resolved)
         XCTAssertTrue(try XCTUnwrap(store.loadActive().first).content.contains("written on the other Mac"))
     }
@@ -598,7 +606,7 @@ final class JSONMigrationTests: XCTestCase {
 
     // MARK: - Two files with one id
 
-    func testTwoFilesWithOneIdBecomeTwoNotesAtLaunchAndOnlyTheIdLineChanges() throws {
+    func testTwoFilesWithOneIdAreTwoNotesInMemoryAndNothingIsWrittenUntilTheCopyIsEdited() throws {
         let id = UUID()
         let store = NoteStore(rootURL: root)
         store.offMain = .inline
@@ -613,24 +621,48 @@ final class JSONMigrationTests: XCTestCase {
 
         let relaunched = NoteStore(rootURL: root)
 
-        XCTAssertEqual(relaunched.lastMigration.reassignedDuplicateIds, 1)
-        XCTAssertEqual(try Data(contentsOf: original), originalBytes, "the file with a fresh save's name is untouched")
-        XCTAssertEqual(try files("notes", ext: "md").count, 2, "nothing is merged or moved")
+        XCTAssertEqual(relaunched.lastMigration.reassignedDuplicateIds, 0, "only a conversion rewrites ids")
         let notes = relaunched.loadActive()
         XCTAssertEqual(notes.count, 2)
         XCTAssertEqual(Set(notes.map(\.id)).count, 2)
         XCTAssertEqual(Set(notes.map(\.content)), ["the original", "the copy, edited"])
         XCTAssertEqual(notes.first { $0.content == "the original" }?.id, id)
-
-        let newId = try XCTUnwrap(notes.first { $0.content != "the original" }?.id)
-        let expected = copyText.replacingOccurrences(of: id.uuidString, with: newId.uuidString)
-        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), expected, "only the id line changed")
-        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(".converted-json").path))
+        XCTAssertEqual(try Data(contentsOf: original), originalBytes)
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), copyText, "loading writes nothing")
 
         let again = NoteStore(rootURL: root)
-        XCTAssertEqual(again.lastMigration.reassignedDuplicateIds, 0, "a relaunch changes nothing")
-        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), expected)
-        XCTAssertEqual(again.loadActive().count, 2)
+        XCTAssertEqual(again.loadActive().map(\.id).sorted { $0.uuidString < $1.uuidString },
+                       notes.map(\.id).sorted { $0.uuidString < $1.uuidString }, "both Macs and every launch agree on the ids")
+
+        var edited = try XCTUnwrap(notes.first { $0.content != "the original" })
+        let newId = edited.id
+        edited.content = "the copy, edited again"
+        guard case .saved = relaunched.save(edited) else { return XCTFail("the copy takes the edit") }
+        XCTAssertEqual(try Data(contentsOf: original), originalBytes, "the original is not touched")
+        let written = try String(contentsOf: copy, encoding: .utf8)
+        XCTAssertTrue(written.contains("id: \(newId.uuidString)"), written)
+        XCTAssertFalse(written.contains(id.uuidString), written)
+        XCTAssertEqual(NoteStore(rootURL: root).loadActive().count, 2)
+    }
+
+    func testAnUneditedCopyTakesItsOwnIdWhenItIsArchived() throws {
+        let id = UUID()
+        let store = NoteStore(rootURL: root)
+        store.offMain = .inline
+        store.save(makeNote("the original", id: id))
+        let original = try XCTUnwrap(files("notes", ext: "md").first)
+        let copy = original.deletingLastPathComponent().appendingPathComponent("Copy of note.md")
+        try Data(contentsOf: original).write(to: copy)
+
+        let relaunched = NoteStore(rootURL: root)
+        let shown = relaunched.loadActive()
+        let copyNote = try XCTUnwrap(shown.first { $0.id != id })
+
+        relaunched.archive(copyNote)
+
+        let archived = NoteStore(rootURL: root).loadArchived()
+        XCTAssertEqual(archived.map(\.id), [copyNote.id], "one id, in one folder")
+        XCTAssertEqual(NoteStore(rootURL: root).loadActive().map(\.id), [id])
     }
 
     func testThePreservedIdGoesToTheOldestFileWhenNoNameMatches() throws {
@@ -644,12 +676,14 @@ final class JSONMigrationTests: XCTestCase {
         try store.recoveryText(for: note).write(to: newer, atomically: true, encoding: .utf8)
         try fm.setAttributes([.creationDate: Date(timeIntervalSince1970: 1_600_000_000)], ofItemAtPath: older.path)
         try fm.setAttributes([.creationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: newer.path)
+        let before = try [Data(contentsOf: older), Data(contentsOf: newer)]
 
         let loaded = NoteStore(rootURL: root).loadActive()
 
         XCTAssertEqual(Set(loaded.map(\.id)).count, 2)
-        XCTAssertTrue(try String(contentsOf: older, encoding: .utf8).contains(id.uuidString))
-        XCTAssertFalse(try String(contentsOf: newer, encoding: .utf8).contains(id.uuidString))
+        XCTAssertEqual(try [Data(contentsOf: older), Data(contentsOf: newer)], before, "no file is written")
+        let shownNewer = try XCTUnwrap(loaded.first { $0.id != id })
+        XCTAssertNotEqual(shownNewer.id, id)
     }
 
     func testAReassignedIdIsOurOwnWriteForTheConflictSweep() throws {

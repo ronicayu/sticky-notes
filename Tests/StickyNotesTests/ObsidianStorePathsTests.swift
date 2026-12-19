@@ -86,6 +86,8 @@ final class ObsidianStorePathsTests: XCTestCase {
                                body: "newer text from the other Mac", updated: "2030-01-01T00:00:00Z")
         store.conflictVersionsProvider = { _ in [.init(url: version, markResolved: {})] }
         store.otherVersionsRemover = { _ in }
+        // A sweep only writes over a note that was edited on this Mac.
+        store.save(try XCTUnwrap(store.loadActive().first))
 
         store.resolveConflicts()
 

@@ -143,6 +143,17 @@ struct Note: Codable, Identifiable, Sendable {
     /// left them; a later release removes them.
     var legacyPlacement: LegacyPlacement?
 
+    /// The same note under another id.
+    func with(id newId: UUID) -> Note {
+        var copy = Note(
+            id: newId, title: title, content: content, width: width, height: height, color: color,
+            labels: labels, floatLevel: floatLevel, createdAt: createdAt, updatedAt: updatedAt
+        )
+        copy.preserved = preserved
+        copy.legacyPlacement = legacyPlacement
+        return copy
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, title, content, positionX, positionY, width, height, collapsed, color, labels
         case floatLevel, createdAt, updatedAt
