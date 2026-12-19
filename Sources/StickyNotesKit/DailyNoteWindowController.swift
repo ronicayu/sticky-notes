@@ -49,11 +49,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         self.clock = clock
         self.dailyDocument = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         self.state = DailyNote.loadState(settings: settings)
-        self.preCollapseHeight = CGFloat(state.height)
+        self.preCollapseHeight = max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
 
         let displayHeight: CGFloat = state.collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : CGFloat(state.height)
+            : max(CGFloat(state.height), NoteWindow.minimumExpandedHeight)
         let rawFrame = NSRect(
             x: state.positionX,
             y: state.positionY,
@@ -113,6 +113,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
         super.init(window: window)
         window.delegate = self
+        applyMinimumHeight(collapsed: state.collapsed)
         editor.onTextChange = { [weak self] text in self?.dailyDocument.setBody(text) }
 
         setupLayout()
@@ -427,6 +428,14 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         window?.setFrame(frame, display: true, animate: animated)
     }
 
+    /// A collapsed note may be as short as its bar; an expanded one may not.
+    private func applyMinimumHeight(collapsed: Bool) {
+        guard let window = window else { return }
+        let height = collapsed ? DailyNoteWindowController.collapsedTotalHeight : NoteWindow.minimumExpandedHeight
+        window.minSize = NSSize(width: NoteWindow.minimumWidth, height: height)
+        window.contentMinSize = NSSize(width: NoteWindow.minimumWidth, height: height)
+    }
+
     private func applyCollapse(_ collapsed: Bool, animated: Bool) {
         guard let window = window else { return }
         scrollView.isHidden = collapsed
@@ -439,10 +448,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             collapseButton.image = image
         }
 
+        applyMinimumHeight(collapsed: collapsed)
         var frame = window.frame
         let target: CGFloat = collapsed
             ? DailyNoteWindowController.collapsedTotalHeight
-            : preCollapseHeight
+            : max(preCollapseHeight, NoteWindow.minimumExpandedHeight)
         // Keep the top edge anchored so a collapse pulls the bottom up
         // rather than the title sliding off-screen.
         frame.origin.y += frame.size.height - target
