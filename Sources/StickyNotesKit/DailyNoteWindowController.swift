@@ -264,7 +264,8 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// drop it. False when the text did not reach disk.
     @discardableResult
     func flushPendingSave() -> Bool {
-        dailyDocument.flush()
+        editor.endComposition()
+        return dailyDocument.flush()
     }
 
     // MARK: - Watching
@@ -504,6 +505,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        editor.endComposition()
         dailyDocument.blur()
     }
 }

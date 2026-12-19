@@ -31,6 +31,15 @@ final class TodoTextView: NSTextView {
         super.unmarkText()
         if hadMarkedText { didUnmarkText?() }
     }
+
+    /// Called as the view gives up focus, while its marked text is still there.
+    var willResignFirstResponder: (() -> Void)?
+
+    override func resignFirstResponder() -> Bool {
+        willResignFirstResponder?()
+        return super.resignFirstResponder()
+    }
+
     private var checkboxElements: [NSRange: CheckboxAccessibilityElement] = [:]
 
     nonisolated static let leadingPaddingForCheckbox: CGFloat = 18

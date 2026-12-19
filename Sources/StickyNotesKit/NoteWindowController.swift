@@ -750,6 +750,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private func closeThroughDocument(_ reason: NoteDocument.CloseReason, offeringUndo: Bool = false) {
         // Closing the window resigns key, which asks to discard the note again.
         guard !noteDocument.isClosed else { return }
+        editor.endComposition()
         switch noteDocument.close(reason) {
         case .refused:
             // A note to be discarded that turned out to hold text just stays.
@@ -1027,6 +1028,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         updateAlpha()
         updateChromeVisibility()
         editor.dismissLabelCompletion()
+        editor.endComposition()
         noteDocument.blur()
     }
 
@@ -1216,6 +1218,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if geometry.collapsed {
             // Commit any in-flight title edit, and take focus out of the hidden
             // body so typing and paste cannot reach text nobody can see.
+            editor.endComposition()
             if let responder = window.firstResponder as? NSView, responder.isDescendant(of: bodyContainer) {
                 window.makeFirstResponder(nil)
             }
@@ -1403,7 +1406,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// about to end the process can save it somewhere else.
     @discardableResult
     func flushPendingSave() -> Bool {
-        noteDocument.flush()
+        editor.endComposition()
+        return noteDocument.flush()
     }
 
     /// The note as the window shows it now, which may be ahead of the file.

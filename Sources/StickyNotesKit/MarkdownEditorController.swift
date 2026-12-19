@@ -71,6 +71,7 @@ final class SlashReplacement: NSObject {
         self.options = options
         self.clock = clock
         textStorage = NSTextStorage(string: text)
+        lastReportedText = text
         layoutManager = NSLayoutManager()
         textStorage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -111,6 +112,7 @@ final class SlashReplacement: NSObject {
         textStorage.delegate = self
         textView.todoDelegate = self
         textView.didUnmarkText = { [weak self] in self?.reportTextHeldBackWhileComposing() }
+        textView.willResignFirstResponder = { [weak self] in self?.endComposition() }
         layoutManager.delegate = markerLayout
         textView.attachmentHandler = { [weak store] pasteboard in
             guard let store = store else { return nil }
@@ -236,6 +238,7 @@ final class SlashReplacement: NSObject {
     /// not call the delegate, so this never counts as an edit.
     func replaceText(_ text: String) {
         let oldSelection = textView.selectedRange()
+        lastReportedText = text
         textStorage.replaceCharacters(in: NSRange(location: 0, length: textStorage.length), with: text)
         // The recorded undo operations refer to ranges in the text we just
         // threw away; replaying them against the new string garbles it.
@@ -254,12 +257,32 @@ final class SlashReplacement: NSObject {
     /// A change arrived while an input method was composing and was not passed on.
     private var textHeldBackWhileComposing = false
 
+    /// The text last handed to `onTextChange`, or put in by `replaceText`. A change
+    /// that leaves the text equal to it is not an edit: a cancelled composition
+    /// must not make the document save a note the person did not change.
+    private var lastReportedText: String
+
+    private func reportText() {
+        let text = textView.string
+        guard text != lastReportedText else { return }
+        lastReportedText = text
+        onTextChange?(text)
+    }
+
+    /// End an input method's composition that has not been committed, keeping the
+    /// draft as typed, and hand the text to the document. Call it before anything
+    /// that saves or hides the text, because the input method may never commit.
+    func endComposition() {
+        if textView.hasMarkedText() { textView.unmarkText() }
+        reportTextHeldBackWhileComposing()
+    }
+
     /// Pass on text that was held back during a composition, once nothing is
     /// marked any more. A composition can end without a change notification.
     private func reportTextHeldBackWhileComposing() {
         guard textHeldBackWhileComposing, !textView.hasMarkedText() else { return }
         textHeldBackWhileComposing = false
-        onTextChange?(textView.string)
+        reportText()
         restyleAfterEdit()
     }
 
@@ -271,7 +294,7 @@ final class SlashReplacement: NSObject {
             return
         }
         textHeldBackWhileComposing = false
-        onTextChange?(textView.string)
+        reportText()
         restyleAfterEdit()
         guard !isEditingProgrammatically else { return }
         if options.slashMenu { detectSlashTrigger() }
