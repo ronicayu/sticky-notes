@@ -40,6 +40,9 @@ enum MarkdownFile {
         /// one read is written as the lines it was read from, so its quoting
         /// and layout (and a date in a format the app does not write) stay.
         var originals: [String: Original] = [:]
+        /// The file began with a UTF-8 byte-order mark, which is kept in front of whatever
+        /// is written first.
+        var hasByteOrderMark = false
 
         func value(for key: String) -> String? {
             frontmatter.first(where: { $0.0 == key })?.1
@@ -52,6 +55,15 @@ enum MarkdownFile {
     /// slots (the first one of each name) and every other line is kept verbatim
     /// in `layout`. With none named there is no layout and every key is read.
     static func parse(_ raw: String, ownedKeys: Set<String> = []) -> Document {
+        guard raw.unicodeScalars.first == byteOrderMark else { return parseText(raw, ownedKeys: ownedKeys) }
+        var document = parseText(String(raw.unicodeScalars.dropFirst()), ownedKeys: ownedKeys)
+        document.hasByteOrderMark = true
+        return document
+    }
+
+    static let byteOrderMark: Unicode.Scalar = "\u{FEFF}"
+
+    private static func parseText(_ raw: String, ownedKeys: Set<String>) -> Document {
         let lines = raw.components(separatedBy: "\n")
         // Trimming newlines as well as spaces keeps CRLF files working: a
         // vault edited on Windows leaves a `\r` on every line, which used to
@@ -145,7 +157,8 @@ enum MarkdownFile {
     static func serialize(
         _ document: Document, forceQuoteKeys: Set<String> = [], blockListKeys: Set<String> = []
     ) -> String {
-        var out = "\(separator)\n"
+        var out = document.hasByteOrderMark ? String(byteOrderMark) : ""
+        out += "\(separator)\n"
         var written: Set<String> = []
         func write(_ key: String, _ value: String) {
             written.insert(key)

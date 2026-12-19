@@ -106,6 +106,8 @@ struct PreservedFrontmatter: Equatable, Sendable {
     /// What the file had for each key the app owns, so a value the app did not
     /// change is written as the file had it.
     var originals: [String: MarkdownFile.Original] = [:]
+    /// The file began with a UTF-8 byte-order mark.
+    var hasByteOrderMark = false
 }
 
 /// Where an older build kept a note's window, in the note's own file. This

@@ -2355,8 +2355,12 @@ final class NoteStore {
     }
 
     private func note(from data: Data, at url: URL) -> Note? {
+        // Decoding drops a byte-order mark, so it is put back in front of the text for the
+        // parser, which keeps it apart from the note and writes it back.
         String(data: data, encoding: .utf8).flatMap {
-            parseMarkdown($0, fallbackId: idFromFilename(url) ?? stableId(for: url))
+            parseMarkdown(
+                (data.starts(with: Self.byteOrderMarkBytes) ? "\u{FEFF}" : "") + $0,
+                fallbackId: idFromFilename(url) ?? stableId(for: url))
         }
     }
 
@@ -2665,7 +2669,7 @@ final class NoteStore {
         guard let rewritten = MarkdownFile.replacingValue(ofKey: "id", in: text, with: newId.uuidString) else {
             return false
         }
-        let updated = Data(rewritten.utf8)
+        let updated = Data((data.starts(with: Self.byteOrderMarkBytes) ? Self.byteOrderMarkBytes : []) + Array(rewritten.utf8))
         do {
             try updated.write(to: url, options: .atomic)
         } catch {
@@ -2772,7 +2776,7 @@ final class NoteStore {
         ]
         let document = MarkdownFile.Document(
             frontmatter: frontmatter, body: note.content, layout: note.preserved.layout,
-            originals: note.preserved.originals
+            originals: note.preserved.originals, hasByteOrderMark: note.preserved.hasByteOrderMark
         )
         return MarkdownFile.serialize(
             document, forceQuoteKeys: ["title"], blockListKeys: note.preserved.labelsAsBlock ? ["labels"] : []
@@ -2796,6 +2800,8 @@ final class NoteStore {
     /// untouched (a later release removes them), and `legacyValues` reads them
     /// from there. `float` is only the first level a Mac gives a note it has no
     /// layout for.
+    static let byteOrderMarkBytes: [UInt8] = [0xEF, 0xBB, 0xBF]
+
     private static let ownedFrontmatterKeys: Set<String> = [
         "id", "title", "color", "labels", "width", "height", "created", "updated"
     ]
@@ -2850,7 +2856,8 @@ final class NoteStore {
             updatedAt: updatedAt
         )
         note.preserved = PreservedFrontmatter(
-            layout: doc.layout, labelsAsBlock: doc.blockListKeys.contains("labels"), originals: doc.originals
+            layout: doc.layout, labelsAsBlock: doc.blockListKeys.contains("labels"), originals: doc.originals,
+            hasByteOrderMark: doc.hasByteOrderMark
         )
         note.legacyPlacement = legacyPlacement
         return note
