@@ -22,13 +22,14 @@ import XCTest
     }
 
     private func edits(during body: () -> Void, in storage: NSTextStorage) -> Int {
-        var count = 0
+        final class Counter: @unchecked Sendable { var value = 0 }
+        let counter = Counter()
         let token = NotificationCenter.default.addObserver(
             forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil
-        ) { _ in count += 1 }
+        ) { _ in counter.value += 1 }
         defer { NotificationCenter.default.removeObserver(token) }
         body()
-        return count
+        return counter.value
     }
 
     func testMovingTheCaretWhereNothingChangesWritesNoAttributes() {

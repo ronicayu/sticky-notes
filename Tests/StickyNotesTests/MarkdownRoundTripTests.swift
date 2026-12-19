@@ -86,11 +86,14 @@ import XCTest
     func testOpeningRenderingAndClosingWritesNothing() throws {
         for (name, text) in Self.notes {
             let controller = try open(text)
+            let modified = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date
             XCTAssertEqual(controller.textView.string, text, name)
             controller.textView.setSelectedRange(NSRange(location: 2, length: 0))
             scheduler.advance(by: 5)
             XCTAssertTrue(controller.flushPendingSave(), name)
             XCTAssertEqual(try bytesOnDisk(), text, name)
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date, modified,
+                           "\(name): the file was written again")
             controller.window?.close()
         }
     }
@@ -158,17 +161,58 @@ import XCTest
         XCTAssertEqual(result.file, "\n\nend  \n")
     }
 
-    func testOneKeyIsOneUndoStep() throws {
-        let controller = try open("- a\n- b\n")
+    func testOneKeyIsOneUndoStepThatTouchesOnlyTheChangedText() throws {
+        let controller = try open("- a\n- b\n- c\n")
         let view = controller.textView
         view.setSelectedRange(NSRange(location: 7, length: 0))
         let undo = try XCTUnwrap(view.undoManager)
-        undo.removeAllActions()
+        XCTAssertFalse(undo.canUndo, "nothing was typed yet")
+        var edited: [NSRange] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification, object: view.textStorage, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated {
+                if let storage = view.textStorage, storage.editedMask.contains(.editedCharacters) {
+                    edited.append(storage.editedRange)
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
 
         XCTAssertTrue(controller.editor.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:))))
-        XCTAssertEqual(view.string, "- a\n\t- b\n")
+        XCTAssertEqual(view.string, "- a\n\t- b\n- c\n")
+        XCTAssertEqual(edited.map(\.length), [1], "only the tab was typed")
         undo.undo()
-        XCTAssertEqual(view.string, "- a\n- b\n")
+        XCTAssertEqual(view.string, "- a\n- b\n- c\n")
+        XCTAssertFalse(undo.canUndo, "one key left more than one step")
+    }
+
+    func testUndoAndRedoPutTheCaretWhereTheKeyStartedAndEnded() throws {
+        let cases: [(name: String, text: String, caret: Int, command: Selector)] = [
+            ("tab in an ordered list", "1. a\n2. b\n3. c", 9, #selector(NSResponder.insertTab(_:))),
+            ("return", "- a", 3, #selector(NSResponder.insertNewline(_:))),
+            ("shift-tab", "- a\n\t- b\n\t- c", 12, #selector(NSResponder.insertBacktab(_:))),
+            ("backspace", "1. a\n2. b\n3. c", 8, #selector(NSResponder.deleteBackward(_:))),
+        ]
+        for item in cases {
+            let controller = try open(item.text)
+            let view = controller.textView
+            let undo = try XCTUnwrap(view.undoManager)
+            view.setSelectedRange(NSRange(location: item.caret, length: 0))
+
+            XCTAssertTrue(controller.editor.textView(view, doCommandBy: item.command), item.name)
+            let changed = view.string
+            let after = view.selectedRange()
+            undo.undo()
+            XCTAssertEqual(view.string, item.text, item.name)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: item.caret, length: 0), "\(item.name): after undo")
+            undo.redo()
+            XCTAssertEqual(view.string, changed, item.name)
+            XCTAssertEqual(view.selectedRange(), after, "\(item.name): after redo")
+            undo.undo()
+            XCTAssertEqual(view.selectedRange(), NSRange(location: item.caret, length: 0), "\(item.name): after a second undo")
+            controller.window?.close()
+        }
     }
 
     func testNoListKeyActsWhileAnInputMethodHasUnfinishedText() throws {

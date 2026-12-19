@@ -271,11 +271,35 @@ final class TodoTextView: NSTextView {
             setSelectedRange(edit.selection)
             return true
         }
+        // The text view undoes a change by selecting what it changed, which for a key that moves
+        // several lines is a span of text the next keystroke would replace. The selection the
+        // key started with comes back on undo and the one it ended with on redo.
+        undoManager?.beginUndoGrouping()
+        defer { undoManager?.endUndoGrouping() }
+        registerSelection(restoring: selectedRange(), then: nil)
         guard shouldChangeText(in: change.range, replacementString: change.replacement) else { return false }
         textStorage?.replaceCharacters(in: change.range, with: change.replacement)
         didChangeText()
+        registerSelection(restoring: nil, then: edit.selection)
         setSelectedRange(edit.selection)
         return true
+    }
+
+    /// An undo step that sets `restore` when it runs and leaves the opposite step for the way
+    /// back. Undo runs the steps of a group last to first: the one registered before the text
+    /// change sets the selection after the text is back, and the one registered after it does
+    /// so after the text is redone.
+    private func registerSelection(restoring restore: NSRange?, then other: NSRange?) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated {
+                if let restore = restore {
+                    let length = view.textStorage?.length ?? 0
+                    let location = min(restore.location, length)
+                    view.setSelectedRange(NSRange(location: location, length: min(restore.length, length - location)))
+                }
+                view.registerSelection(restoring: other, then: restore)
+            }
+        }
     }
 
     // MARK: - Accessibility
