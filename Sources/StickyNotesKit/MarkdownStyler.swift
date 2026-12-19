@@ -161,7 +161,7 @@ enum MarkdownStyler {
             baseFontSize: baseFontSize, baseFont: baseFont(),
             markerColor: markerColor, bodyColor: bodyTextColor,
             linkColor: linkColor, codeColor: codeColor,
-            bodyParagraphStyle: bodyParagraphStyle())
+            bodyParagraphStyle: bodyParagraphStyle(), drawsSpanTint: !showsSource)
         visitor.visit(document)
 
         applyLists(blocks, to: storage)
@@ -587,6 +587,7 @@ private struct StylingVisitor: MarkupWalker {
     let linkColor: NSColor
     let codeColor: NSColor
     let bodyParagraphStyle: NSParagraphStyle
+    let drawsSpanTint: Bool
 
     // MARK: Inline
 
@@ -664,15 +665,12 @@ private struct StylingVisitor: MarkupWalker {
         // marker length from the source rather than assuming 1.
         guard let nsr = locateInline(code, isValid: { backtickRunLength(in: $0) != nil }),
               let backticks = backtickRunLength(in: nsr) else { return }
-        applyInlineMarkerRange(
-            nsr,
-            markerLen: backticks,
-            innerAttrs: [
-                .font: NSFont.monospacedSystemFont(ofSize: baseFontSize - 1, weight: .regular),
-                .foregroundColor: codeColor,
-                .mdInlineCode: true
-            ]
-        )
+        var inner: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: baseFontSize - 1, weight: .regular),
+            .foregroundColor: codeColor
+        ]
+        if drawsSpanTint { inner[.mdInlineCode] = true }
+        applyInlineMarkerRange(nsr, markerLen: backticks, innerAttrs: inner)
     }
 
     /// The length of the backtick run that opens and closes a code span at `range`,

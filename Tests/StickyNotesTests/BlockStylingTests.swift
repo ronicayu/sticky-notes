@@ -245,6 +245,42 @@ import XCTest
         XCTAssertFalse(row.isEmpty, "no line for the rule")
     }
 
+    func testRedrawingOneLineOfACodeBlockLeavesNoNotchInTheTint() throws {
+        let store = NoteStore(rootURL: FileManager.default.temporaryDirectory.appendingPathComponent("BlockDraw-\(UUID().uuidString)"))
+        let editor = MarkdownEditorController(text: "```\na\nb\nc\nd\n```", store: store, clock: ManualClock(), options: .note)
+        let view = editor.textView
+        view.frame = NSRect(x: 0, y: 0, width: 240, height: 200)
+        let layout = try XCTUnwrap(view.layoutManager)
+        layout.ensureLayout(for: view.textContainer!)
+        let glyph = layout.glyphIndexForCharacter(at: 8)
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 240, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.translateBy(x: 0, y: 200)
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        layout.drawBackground(forGlyphRange: NSRange(location: glyph, length: 1), at: view.textContainerOrigin)
+        NSGraphicsContext.restoreGraphicsState()
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+
+        let corner = bitmap.colorAt(x: Int(view.textContainerOrigin.x), y: Int(line.minY + view.textContainerOrigin.y) + 1)?.alphaComponent ?? 0
+        XCTAssertGreaterThan(corner, 0.04 as CGFloat, "the tint has a rounded corner inside the block")
+    }
+
+    func testNoTintIsDrawnBehindACodeSpanInSourceMode() {
+        MarkdownStyler.showsSource = true
+        let storage = NSTextStorage(string: "a `span` b")
+        MarkdownStyler.apply(to: storage)
+        var found = false
+        storage.enumerateAttribute(.mdInlineCode, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if value != nil { found = true }
+        }
+        XCTAssertFalse(found)
+    }
+
     func testNothingIsDrawnBehindTheTextInSourceMode() throws {
         MarkdownStyler.showsSource = true
         let code = try render("```\ncode\n```")

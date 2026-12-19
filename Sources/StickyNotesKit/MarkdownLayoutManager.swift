@@ -29,15 +29,19 @@ import AppKit
         guard let storage = textStorage, storage.length > 0 else { return }
         let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
 
-        storage.enumerateAttribute(.mdCodeBlock, in: characters, options: []) { value, run, _ in
+        // A block is always drawn whole and the clip cuts it, because a rounded rectangle built
+        // from only the lines being redrawn would have corners inside the block.
+        storage.enumerateAttribute(.mdCodeBlock, in: characters, options: []) { value, part, _ in
             guard value != nil else { return }
+            let run = wholeRun(of: .mdCodeBlock, at: part.location, in: storage)
             Self.blockTint.setFill()
             for rect in lineRects(for: run, origin: origin, fullWidth: true, merged: true) {
                 NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
             }
         }
-        storage.enumerateAttribute(.mdQuoteDepth, in: characters, options: []) { value, run, _ in
+        storage.enumerateAttribute(.mdQuoteDepth, in: characters, options: []) { value, part, _ in
             guard let depth = value as? Int, depth > 0 else { return }
+            let run = wholeRun(of: .mdQuoteDepth, at: part.location, in: storage)
             Self.lineInk.setFill()
             for rect in lineRects(for: run, origin: origin, fullWidth: false, merged: true) {
                 for level in 0..<depth {
@@ -63,6 +67,12 @@ import AppKit
                 NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: 1), xRadius: 3, yRadius: 3).fill()
             }
         }
+    }
+
+    private func wholeRun(of key: NSAttributedString.Key, at location: Int, in storage: NSTextStorage) -> NSRange {
+        var whole = NSRange(location: location, length: 0)
+        _ = storage.attribute(key, at: location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+        return whole
     }
 
     /// The line fragments of `characters`, in the view's coordinates, joined into one rectangle
