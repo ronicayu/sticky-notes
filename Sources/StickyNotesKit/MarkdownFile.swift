@@ -184,6 +184,63 @@ enum MarkdownFile {
         return out
     }
 
+    // MARK: - Aliases
+
+    /// The names Obsidian lets other notes use for this one: the value of an
+    /// `aliases` (or the older `alias`) key in the frontmatter lines the app does
+    /// not own. A flow list, a block list and a single value all read. Nothing is
+    /// ever written back.
+    static func aliases(in layout: [Slot]) -> [String] {
+        for slot in layout {
+            guard case let .verbatim(text) = slot,
+                  let key = topLevelKey(of: text.components(separatedBy: "\n")[0]),
+                  key == "aliases" || key == "alias" else { continue }
+            return aliasItems(in: text)
+        }
+        return []
+    }
+
+    private static func aliasItems(in text: String) -> [String] {
+        let lines = text.components(separatedBy: "\n")
+        guard let colon = lines[0].firstIndex(of: ":") else { return [] }
+        let rest = String(lines[0][lines[0].index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let items: [String]
+        if rest.isEmpty {
+            items = lines.dropFirst()
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0 == "-" || $0.hasPrefix("- ") }
+                .map { unquote(String($0.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+        } else if rest.first == "[", rest.last == "]" {
+            items = flowItems(String(rest.dropFirst().dropLast()))
+        } else {
+            items = [unquote(rest)]
+        }
+        return items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// The comma-separated items of a flow list, where a quoted item may hold commas.
+    private static func flowItems(_ inner: String) -> [String] {
+        var items: [String] = []
+        var current = ""
+        var quote: Character?
+        for character in inner {
+            if let open = quote {
+                current.append(character)
+                if character == open { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+                current.append(character)
+            } else if character == "," {
+                items.append(current)
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        items.append(current)
+        return items.map { unquote($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
     // MARK: - Reading blocks
 
     private struct Block {

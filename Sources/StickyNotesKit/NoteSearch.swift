@@ -69,11 +69,26 @@ enum NoteSearch {
         if !title.isEmpty, let score = fuzzyScore(query: trimmed, in: title) {
             return NoteMatch(note: note, score: Tier.title + score, excerpt: title)
         }
+        if let aliasHit = aliasMatch(note, query: trimmed) { return aliasHit }
         if let labelHit = labelMatch(note, query: trimmed) { return labelHit }
         return bodyMatch(note, query: trimmed)
     }
 
     // MARK: - Per-field matching
+
+    /// An alias is another title for the note, so it matches in the title tier,
+    /// just under a hit on the title itself.
+    private static func aliasMatch(_ note: Note, query: String) -> NoteMatch? {
+        var best: NoteMatch?
+        for alias in note.aliases {
+            guard let score = fuzzyScore(query: query, in: alias) else { continue }
+            let total = Tier.title - 100 + score
+            if best == nil || total > best!.score {
+                best = NoteMatch(note: note, score: total, excerpt: alias)
+            }
+        }
+        return best
+    }
 
     private static func labelMatch(_ note: Note, query: String) -> NoteMatch? {
         var best: NoteMatch?

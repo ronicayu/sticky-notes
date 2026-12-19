@@ -138,6 +138,10 @@ struct Note: Codable, Identifiable, Sendable {
     /// left them; a later release removes them.
     var legacyPlacement: LegacyPlacement?
 
+    /// Other names for this note in Obsidian's `aliases` property. Read from the
+    /// frontmatter the app carries; it never writes them.
+    var aliases: [String] { MarkdownFile.aliases(in: preserved.layout) }
+
     private enum CodingKeys: String, CodingKey {
         case id, title, content, positionX, positionY, width, height, collapsed, color, labels
         case floatLevel, createdAt, updatedAt

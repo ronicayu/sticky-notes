@@ -39,7 +39,7 @@ enum WikiLink {
         return components.url
     }
 
-    /// Find the note a target names. Titles are matched case-insensitively,
+    /// Find the note a target names. Titles and then aliases are matched case-insensitively,
     /// and a note with no title falls back to its first line — which is what
     /// the panel and switcher display as its name too.
     static func resolve(_ target: String, in notes: [Note]) -> Note? {
@@ -50,6 +50,11 @@ enum WikiLink {
             $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
         }) {
             return exact
+        }
+        if let alias = notes.first(where: {
+            $0.aliases.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted }
+        }) {
+            return alias
         }
         return notes.first(where: { NoteSearch.summary(of: $0).lowercased() == wanted })
     }
