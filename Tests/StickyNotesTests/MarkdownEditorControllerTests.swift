@@ -64,6 +64,74 @@ import XCTest
         XCTAssertTrue(editor.textView.usesFindBar)
     }
 
+    // MARK: - Return in a list
+
+    private func pressEnter(in editor: MarkdownEditorController, selecting range: NSRange) -> Bool {
+        editor.textView.setSelectedRange(range)
+        return pressEnter(in: editor)
+    }
+
+    func testReturnWithTextSelectedReplacesTheSelectionAndContinuesTheList() {
+        let editor = makeEditor(options: .note)
+        type("- foo bar", into: editor)
+
+        XCTAssertTrue(pressEnter(in: editor, selecting: NSRange(location: 2, length: 3)))
+
+        XCTAssertEqual(editor.textView.string, "- \n-  bar")
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 5, length: 0))
+    }
+
+    func testReturnWithTheWholeItemSelectedLeavesAnEmptyItemNotAnExit() {
+        let editor = makeEditor(options: .note)
+        type("1. one\n2. two", into: editor)
+        let selected = NSRange(location: 3, length: 3)
+
+        XCTAssertTrue(pressEnter(in: editor, selecting: selected))
+
+        XCTAssertEqual(editor.textView.string, "1. \n2. \n2. two")
+    }
+
+    func testReturnAtTheStartOfAnItemInsertsAnEmptyItemAboveAndKeepsTheMarkerWhole() {
+        for (text, caret, expected) in [
+            ("- foo", 0, "- \n- foo"),
+            ("- foo", 1, "- \n- foo"),
+            ("  - foo", 0, "  - \n  - foo"),
+            ("  - foo", 3, "  - \n  - foo"),
+            ("- [ ] foo", 3, "- [ ] \n- [ ] foo"),
+            ("3. foo", 1, "3. \n3. foo")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor, caret: caret)
+
+            XCTAssertTrue(pressEnter(in: editor), text)
+
+            XCTAssertEqual(editor.textView.string, expected, "caret \(caret) in \(text.debugDescription)")
+            let caretLine = (editor.textView.string as NSString).lineRange(
+                for: NSRange(location: editor.textView.selectedRange().location, length: 0))
+            XCTAssertEqual((editor.textView.string as NSString).substring(with: caretLine)
+                .trimmingCharacters(in: .newlines), (expected as NSString).components(separatedBy: "\n")[1],
+                "the caret stays with the item it was in: \(text.debugDescription)")
+        }
+    }
+
+    func testReturnAfterTheMarkerStillSplitsTheItem() {
+        let editor = makeEditor(options: .note)
+        type("- foo", into: editor, caret: 2)
+
+        XCTAssertTrue(pressEnter(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "- \n- foo")
+    }
+
+    func testReturnOnAnEmptyItemStillLeavesTheList() {
+        let editor = makeEditor(options: .note)
+        type("- one\n- ", into: editor)
+
+        XCTAssertFalse(pressEnter(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "- one\n")
+    }
+
     // MARK: - Input method composition
 
     private func compose(_ draft: String, in editor: MarkdownEditorController) {

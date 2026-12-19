@@ -414,7 +414,8 @@ final class SlashReplacement: NSObject {
                 lineRange: lineRange,
                 prefixLen: prefixLen,
                 rest: rest,
-                continuation: "\(indent)- [ ] "
+                continuation: "\(indent)- [ ] ",
+                emptyItemAbove: "\(indent)- [ ] "
             )
         }
 
@@ -429,7 +430,8 @@ final class SlashReplacement: NSObject {
                 lineRange: lineRange,
                 prefixLen: prefixLen,
                 rest: rest,
-                continuation: "\(indent)\(bullet) "
+                continuation: "\(indent)\(bullet) ",
+                emptyItemAbove: "\(indent)\(bullet) "
             )
         }
 
@@ -445,21 +447,36 @@ final class SlashReplacement: NSObject {
                 lineRange: lineRange,
                 prefixLen: prefixLen,
                 rest: rest,
-                continuation: "\(indent)\(next). "
+                continuation: "\(indent)\(next). ",
+                emptyItemAbove: "\(indent)\(numStr). "
             )
         }
 
         return false
     }
 
+    /// `emptyItemAbove` is the prefix of an empty item put above the current one
+    /// when Return is pressed before the end of the marker, where splitting the
+    /// line would cut the marker in two.
     private func continueOrExitList(lineRange: NSRange,
                                     prefixLen: Int,
                                     rest: String,
-                                    continuation: String) -> Bool {
+                                    continuation: String,
+                                    emptyItemAbove: String) -> Bool {
         let restTrimmed = rest.trimmingCharacters(in: .whitespaces)
         let selection = textView.selectedRange()
 
-        if restTrimmed.isEmpty {
+        if selection.length == 0, selection.location - lineRange.location < prefixLen {
+            let insertRange = NSRange(location: lineRange.location, length: 0)
+            let insertion = emptyItemAbove + "\n"
+            guard textView.shouldChangeText(in: insertRange, replacementString: insertion) else { return false }
+            textStorage.replaceCharacters(in: insertRange, with: insertion)
+            textView.didChangeText()
+            textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
+            return true
+        }
+
+        if restTrimmed.isEmpty && selection.length == 0 {
             // Empty item — strip the marker so this Enter starts a new line
             // outside the list. Return false so NSTextView handles the Enter.
             let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
@@ -468,12 +485,12 @@ final class SlashReplacement: NSObject {
             textView.didChangeText()
             return false
         } else {
-            // Continue the list.
+            // Continue the list. Selected text is replaced, as a plain Return would.
             let insertion = "\n" + continuation
-            let insertRange = NSRange(location: selection.location, length: 0)
-            guard textView.shouldChangeText(in: insertRange, replacementString: insertion) else { return false }
-            textStorage.replaceCharacters(in: insertRange, with: insertion)
+            guard textView.shouldChangeText(in: selection, replacementString: insertion) else { return false }
+            textStorage.replaceCharacters(in: selection, with: insertion)
             textView.didChangeText()
+            textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
             return true
         }
     }
