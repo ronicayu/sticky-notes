@@ -130,7 +130,7 @@ import XCTest
         XCTAssertEqual(editor.offeredLinkNames, ["Holiday"])
         XCTAssertTrue(accept(in: editor))
 
-        XCTAssertEqual(editor.textView.string, "[[Trip plan|Holiday]]", "Obsidian finds the note by its title")
+        XCTAssertEqual(editor.textView.string, "[[Trip plan|Holiday]]", "the link names the note by its title")
     }
 
     func testCharactersThatBreakALinkAreLeftOutOfTheInsertedName() {
@@ -152,5 +152,22 @@ import XCTest
         XCTAssertEqual(editor.offeredLinkNames, [], "in indented code")
         type("a `x` [[pl", into: editor)
         XCTAssertEqual(editor.offeredLinkNames, ["Plan A", "Plan B"], "after a closed code span")
+    }
+
+    func testEveryLinkTheListWritesOpensItsNote() {
+        var notes: [Note] = []
+        for (title, aliases) in [("Trip plan", "[Holiday, Vacation]"), ("C# notes", "[Sharp | notes]"), ("Plain", "[]"), ("A [b] ^c", "[]")] {
+            var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: Date())
+            note.title = title
+            note.preserved.layout = [.verbatim("aliases: \(aliases)")]
+            notes.append(note)
+        }
+        let candidates = WikiLink.completionCandidates(in: notes)
+        XCTAssertEqual(candidates.count, 7)
+        for candidate in candidates {
+            let owner = notes.first { $0.title == candidate.name || $0.aliases.contains(candidate.name) }
+            XCTAssertEqual(WikiLink.resolve(candidate.insertion, in: notes)?.id, owner?.id, "[[\(candidate.insertion)]]")
+        }
+        XCTAssertEqual(WikiLink.resolve("C# notes", in: notes)?.title, "C# notes", "a title with a # still resolves whole")
     }
 }

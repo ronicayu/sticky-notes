@@ -57,8 +57,8 @@ enum WikiLink {
     }
 
     /// Every name the notes can be linked by, without repeats, for the list that opens after `[[`.
-    /// An alias is written `[[Title|alias]]`, so that the link names the note by its title, which
-    /// Obsidian looks files up by, and still reads as the alias.
+    /// An alias is written `[[Title|alias]]`: the link names the note by its title and reads as
+    /// the alias. `resolve` cuts the target at the bar.
     static func completionCandidates(in notes: [Note]) -> [Candidate] {
         var seen = Set<String>()
         var result: [Candidate] = []
@@ -89,19 +89,23 @@ enum WikiLink {
     /// and a note with no title falls back to its first line — which is what
     /// the panel and switcher display as its name too.
     static func resolve(_ target: String, in notes: [Note]) -> Note? {
-        let wanted = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !wanted.isEmpty else { return nil }
+        // A link may carry shown text after `|` and a heading after `#`; a title that holds a `#`
+        // itself is tried whole first.
+        let whole = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let head = String(target.prefix { $0 != "|" && $0 != "#" }).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for wanted in [whole, head] where !wanted.isEmpty {
+            if let note = find(wanted, in: notes) { return note }
+        }
+        return nil
+    }
 
-        if let exact = notes.first(where: {
-            $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
-        }) {
-            return exact
+    private static func find(_ wanted: String, in notes: [Note]) -> Note? {
+        func matches(_ name: String) -> Bool {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return trimmed == wanted || safeTarget(trimmed) == wanted
         }
-        if let alias = notes.first(where: {
-            $0.aliases.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted }
-        }) {
-            return alias
-        }
-        return notes.first(where: { NoteSearch.summary(of: $0).lowercased() == wanted })
+        if let exact = notes.first(where: { matches($0.title) }) { return exact }
+        if let alias = notes.first(where: { $0.aliases.contains(where: matches) }) { return alias }
+        return notes.first(where: { matches(NoteSearch.summary(of: $0)) })
     }
 }
