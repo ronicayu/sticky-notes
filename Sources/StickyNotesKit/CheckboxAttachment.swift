@@ -250,27 +250,31 @@ final class TodoTextView: NSTextView {
 
     // MARK: - Markdown shortcuts
 
-    /// ⌘B / ⌘I / ⌘E wrap the selection, ⌘↩ turns the current line into a task.
-    /// Handled here rather than through the main menu so they only apply while
-    /// this editor has focus: the key is offered to every view in the window, so
-    /// the title field and the find bar must not have it act on the body.
+    /// The keys in `EditorShortcuts`. Handled here rather than through the main menu so they
+    /// only apply while this editor has focus: the key is offered to every view in the window,
+    /// so the title field and the find bar must not have it act on the body.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard mods == .command, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        guard window?.firstResponder === self, !hasMarkedText(), let command = EditorShortcuts.command(for: event) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        return perform(command)
+    }
 
-        if event.keyCode == 36 || event.keyCode == 76 {     // return, enter
+    @discardableResult
+    func perform(_ command: EditorCommand) -> Bool {
+        switch command {
+        case .bold: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "**") }
+        case .italic: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "*") }
+        case .code: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "`") }
+        case .strikethrough: return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: "~~") }
+        case .toggleTask:
             return apply { MarkdownEditing.toggleCheckbox($0, selection: $1, allowsFrontmatter: allowsFrontmatter) }
+        case .heading(let level):
+            return apply { MarkdownEditing.toggleHeading($0, selection: $1, level: level, allowsFrontmatter: allowsFrontmatter) }
+        case .link:
+            let clipboard = NSPasteboard.general.string(forType: .string)
+            return apply { MarkdownEditing.link($0, selection: $1, clipboardURL: clipboard) }
         }
-
-        let marker: String?
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case "b": marker = "**"
-        case "i": marker = "*"
-        case "e": marker = "`"
-        default:  marker = nil
-        }
-        guard let marker = marker else { return super.performKeyEquivalent(with: event) }
-        return apply { MarkdownEditing.toggleWrap($0, selection: $1, marker: marker) }
     }
 
     /// Run a transform through the undo-aware editing path so ⌘Z still works.

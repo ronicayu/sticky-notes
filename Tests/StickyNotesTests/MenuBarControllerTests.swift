@@ -133,8 +133,17 @@ import XCTest
             XCTAssertFalse(chords.contains(chord(probe)), "a menu item uses the global chord \(chord(probe))")
         }
 
-        let editor = ["b", "i", "e", "\r"].map { "\($0)+\(NSEvent.ModifierFlags.command.rawValue)" }
+        let editor = EditorShortcuts.all.map(\.chord)
+        XCTAssertEqual(Set(editor).count, editor.count, "the note editor answers a chord twice")
         XCTAssertTrue(Set(chords).isDisjoint(with: editor), "a menu item takes a chord the note editor answers")
+        for name in globals {
+            let probe = NSMenuItem()
+            probe.setShortcut(for: name)
+            XCTAssertFalse(editor.contains(chord(probe)), "the note editor answers the global chord \(chord(probe))")
+        }
+        // Command-K is the app-wide action palette's.
+        let palette = "k+\(NSEvent.ModifierFlags.command.rawValue)"
+        XCTAssertFalse(editor.contains(palette), "the note editor took Command-K")
     }
 
     func testTheNotesMenuHasFloatAllDeskAllAndTheTwoSwitches() throws {

@@ -79,6 +79,80 @@ enum MarkdownEditing {
                     selection: NSRange(location: selection.location + markerLength, length: selection.length))
     }
 
+    // MARK: - Headings
+
+    /// Make the line the caret is on a heading of `level`, or take the heading off when it
+    /// already is one of that level. A heading of another level changes level. Lines that are
+    /// not plain text, such as list items, quotes and code, are left as they are.
+    static func toggleHeading(_ text: String, selection: NSRange, level: Int, allowsFrontmatter: Bool = true) -> Edit {
+        let ns = text as NSString
+        let blocks = MarkdownBlocks(ns, allowsFrontmatter: allowsFrontmatter)
+        let line = blocks.lines[blocks.lineIndex(at: min(max(0, selection.location), ns.length))]
+        guard line.parent == nil else { return Edit(text: text, selection: selection) }
+
+        let replaced: NSRange
+        let inserted: String
+        switch line.kind {
+        case .heading(let current):
+            guard let marker = line.marker else { return Edit(text: text, selection: selection) }
+            replaced = NSRange(location: marker.location, length: line.contentStart - marker.location)
+            inserted = current == level ? "" : String(repeating: "#", count: level) + " "
+        case .paragraph, .blank:
+            replaced = NSRange(location: line.range.location, length: 0)
+            inserted = String(repeating: "#", count: level) + " "
+        default:
+            return Edit(text: text, selection: selection)
+        }
+        let updated = ns.replacingCharacters(in: replaced, with: inserted)
+        let delta = (inserted as NSString).length - replaced.length
+        func moved(_ position: Int) -> Int {
+            if position < replaced.location || (position == replaced.location && replaced.length > 0) { return position }
+            if position >= NSMaxRange(replaced) { return position + delta }
+            return replaced.location + (inserted as NSString).length
+        }
+        let start = moved(selection.location)
+        return Edit(text: updated, selection: NSRange(location: start, length: max(0, moved(NSMaxRange(selection)) - start)))
+    }
+
+    // MARK: - Links
+
+    private static func isURL(_ candidate: String) -> Bool {
+        guard !candidate.contains(" "), !candidate.contains("\n"), let url = URL(string: candidate),
+              let scheme = url.scheme, !scheme.isEmpty else { return false }
+        return url.host != nil
+    }
+
+    /// Turn the selection into a link: `[text](url)`. A selected address becomes the target and
+    /// the caret goes in the text; selected words take the address on the clipboard, if it is
+    /// one, or leave the caret in the empty parentheses. A selection that is a link already
+    /// becomes its text again.
+    static func link(_ text: String, selection: NSRange, clipboardURL: String? = nil) -> Edit {
+        let ns = text as NSString
+        let selected = ns.substring(with: selection)
+        if selection.length > 0, selected.hasPrefix("["), selected.hasSuffix(")"),
+           let middle = selected.range(of: "](") {
+            let label = String(selected[selected.index(after: selected.startIndex)..<middle.lowerBound])
+            return Edit(
+                text: ns.replacingCharacters(in: selection, with: label),
+                selection: NSRange(location: selection.location, length: (label as NSString).length))
+        }
+        let label: String
+        let target: String
+        let caretInLabel: Bool
+        if selection.length > 0 && isURL(selected) {
+            label = ""; target = selected; caretInLabel = true
+        } else if let clipboard = clipboardURL.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }), isURL(clipboard) {
+            label = selected; target = clipboard; caretInLabel = selection.length == 0
+        } else {
+            label = selected; target = ""; caretInLabel = selection.length == 0
+        }
+        let link = "[\(label)](\(target))"
+        let caret = caretInLabel
+            ? selection.location + 1
+            : selection.location + (link as NSString).length - (target.isEmpty ? 1 : 0)
+        return Edit(text: ns.replacingCharacters(in: selection, with: link), selection: NSRange(location: caret, length: 0))
+    }
+
     // MARK: - Checkboxes
 
     /// Cycle the current line through the task states: plain text gains an
