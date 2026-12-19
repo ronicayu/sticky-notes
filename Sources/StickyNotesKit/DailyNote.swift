@@ -278,7 +278,8 @@ enum DailyNote {
         now: Date = Date(),
         dataless: DatalessGuard = DatalessGuard(),
         dispose: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
-        write: (URL, String, Fingerprint) -> Bool = { DailyFile.replaceFile(at: $0, with: $1, expecting: $2) != nil }
+        write: (URL, String, Fingerprint) -> Bool = { DailyFile.replaceFile(at: $0, with: $1, expecting: $2) != nil },
+        allowed: (_ original: URL, _ originalBody: String, _ duplicateBody: String) -> Bool = { _, _, _ in true }
     ) -> Int {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return 0 }
@@ -302,6 +303,9 @@ enum DailyNote {
                   case let .bytes(originalData) = dataless.read(original),
                   let originalBody = UTF8Text.decode(originalData)
             else { continue }
+            // Folding a copy into the file and trashing it is a write that only the Mac
+            // that owns the file's text may make.
+            guard allowed(original, originalBody, duplicateBody) else { continue }
 
             let merged = ConflictResolver.mergeBodies(
                 local: originalBody,

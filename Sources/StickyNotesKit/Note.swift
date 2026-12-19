@@ -146,6 +146,17 @@ struct Note: Codable, Identifiable, Sendable {
     /// frontmatter the app carries; it never writes them.
     private(set) var aliases: [String] = []
 
+    /// The same note under another id.
+    func with(id newId: UUID) -> Note {
+        var copy = Note(
+            id: newId, title: title, content: content, width: width, height: height, color: color,
+            labels: labels, floatLevel: floatLevel, createdAt: createdAt, updatedAt: updatedAt
+        )
+        copy.preserved = preserved
+        copy.legacyPlacement = legacyPlacement
+        return copy
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, title, content, positionX, positionY, width, height, collapsed, color, labels
         case floatLevel, createdAt, updatedAt

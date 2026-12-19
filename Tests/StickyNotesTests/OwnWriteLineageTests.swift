@@ -25,7 +25,7 @@ final class OwnWriteLineageTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
         store?.stopWatching()
         for folder in [store.activeURL] {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
@@ -284,14 +284,14 @@ final class OwnWriteLineageTests: XCTestCase {
     }
 
     func testAnOlderOwnSaveIsStillDroppedAfterAnOutsideWriteAndAfterARelaunch() throws {
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.useFile(lineageFile)
         let (note, older) = try savedWithATypoFixed()
-        WriteLineage.saveNow()
+        WriteLineage.shared.saveNow()
 
         // Quit and relaunch: nothing in memory, and the file is what is left.
         store.stopWatching()
-        WriteLineage.reset()
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.reset()
+        WriteLineage.shared.useFile(lineageFile)
         let relaunched = NoteStore(rootURL: root.appendingPathComponent("notes"), clock: clock, scheduler: scheduler)
         relaunched.offMain = .inline
         defer { relaunched.stopWatching() }
@@ -306,36 +306,36 @@ final class OwnWriteLineageTests: XCTestCase {
         XCTAssertTrue(content.contains("added in Obsidian"), content)
     }
 
-    func testAnOlderOwnSaveIsMergedAfterARelaunchWhenNothingWasSaved() throws {
+    func testAnOlderOwnSaveIsLeftAloneWhenTheRecordOfWritesIsGone() throws {
         let (note, older) = try savedWithATypoFixed()
         store.stopWatching()
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
         let relaunched = NoteStore(rootURL: root.appendingPathComponent("notes"), clock: clock, scheduler: scheduler)
         relaunched.offMain = .inline
         defer { relaunched.stopWatching() }
         relaunched.conflictVersionsProvider = { _ in [older] }
         relaunched.otherVersionsRemover = { _ in }
 
-        XCTAssertEqual(relaunched.resolveConflicts(), 1)
+        XCTAssertEqual(relaunched.resolveConflicts(), 0)
 
-        XCTAssertTrue(try XCTUnwrap(relaunched.snapshot(id: note.id)?.note.content).contains("teh cat"))
+        XCTAssertFalse(try XCTUnwrap(relaunched.snapshot(id: note.id)?.note.content).contains("teh cat"))
     }
 
     func testTheSavedLineageIsBoundedAndIsKeptApartFromTheStorageRoots() throws {
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.useFile(lineageFile)
         for file in 0..<(WriteLineage.savedFiles + 20) {
-            for write in 0..<3 { WriteLineage.record(body: "file \(file) write \(write)", for: "key-\(file)") }
+            for write in 0..<3 { WriteLineage.shared.record(body: "file \(file) write \(write)", for: "key-\(file)") }
         }
         for write in 0..<(WriteLineage.savedWritesPerFile + 30) {
-            WriteLineage.record(body: "long \(write)", for: "long-history")
+            WriteLineage.shared.record(body: "long \(write)", for: "long-history")
         }
-        WriteLineage.saveNow()
+        WriteLineage.shared.saveNow()
 
-        WriteLineage.reset()
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.reset()
+        WriteLineage.shared.useFile(lineageFile)
 
-        XCTAssertTrue(WriteLineage.history(for: "key-0").entries.isEmpty, "the oldest file was kept")
-        let newest = WriteLineage.history(for: "long-history")
+        XCTAssertTrue(WriteLineage.shared.history(for: "key-0").entries.isEmpty, "the oldest file was kept")
+        let newest = WriteLineage.shared.history(for: "long-history")
         XCTAssertEqual(newest.entries.count, WriteLineage.savedWritesPerFile)
         XCTAssertEqual(newest.newestLines, ConflictResolver.lineDigests(of: "long \(WriteLineage.savedWritesPerFile + 29)"))
         XCTAssertNil(newest.newestBody, "the text of a write is never saved")
@@ -356,9 +356,9 @@ final class OwnWriteLineageTests: XCTestCase {
         try FileManager.default.createDirectory(at: lineageFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([0xff, 0x00, 0x7b]).write(to: lineageFile)
 
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.useFile(lineageFile)
 
-        XCTAssertTrue(WriteLineage.history(for: "anything").entries.isEmpty)
+        XCTAssertTrue(WriteLineage.shared.history(for: "anything").entries.isEmpty)
     }
 
     // MARK: - Soundness: text that exists nowhere else is never dropped
@@ -467,41 +467,41 @@ final class OwnWriteLineageTests: XCTestCase {
     // MARK: - What the saved lineage holds, and when a path forgets it
 
     func testTheSavedLineageHoldsHashesAndNoNoteText() throws {
-        WriteLineage.useFile(lineageFile)
-        WriteLineage.record(body: "a very private sentence\nand another one", for: "key")
-        WriteLineage.saveNow()
+        WriteLineage.shared.useFile(lineageFile)
+        WriteLineage.shared.record(body: "a very private sentence\nand another one", for: "key")
+        WriteLineage.shared.saveNow()
 
         let saved = try String(contentsOf: lineageFile, encoding: .utf8)
 
         XCTAssertFalse(saved.contains("private"), saved)
         XCTAssertFalse(saved.contains("another"), saved)
-        WriteLineage.reset()
-        WriteLineage.useFile(lineageFile)
-        XCTAssertEqual(WriteLineage.history(for: "key").entries.count, 1)
-        XCTAssertNil(WriteLineage.history(for: "key").newestBody, "the text is kept in memory only")
+        WriteLineage.shared.reset()
+        WriteLineage.shared.useFile(lineageFile)
+        XCTAssertEqual(WriteLineage.shared.history(for: "key").entries.count, 1)
+        XCTAssertNil(WriteLineage.shared.history(for: "key").newestBody, "the text is kept in memory only")
     }
 
     func testAWriteDoesNotSaveTheLineageAtOnce() throws {
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.useFile(lineageFile)
 
-        WriteLineage.record(body: "text", for: "key")
+        WriteLineage.shared.record(body: "text", for: "key")
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: lineageFile.path), "every write rewrote the whole file")
-        WriteLineage.saveNow()
+        WriteLineage.shared.saveNow()
         XCTAssertTrue(FileManager.default.fileExists(atPath: lineageFile.path))
     }
 
     func testALineageThatEndedStaysEndedAfterARelaunch() throws {
-        WriteLineage.useFile(lineageFile)
-        WriteLineage.record(body: "one\ntwo", for: "key")
-        WriteLineage.adopted("something else", over: nil, for: "key")
-        XCTAssertTrue(WriteLineage.history(for: "key").entries.isEmpty)
-        WriteLineage.saveNow()
+        WriteLineage.shared.useFile(lineageFile)
+        WriteLineage.shared.record(body: "one\ntwo", for: "key")
+        WriteLineage.shared.adopted("something else", over: nil, for: "key")
+        XCTAssertTrue(WriteLineage.shared.history(for: "key").entries.isEmpty)
+        WriteLineage.shared.saveNow()
 
-        WriteLineage.reset()
-        WriteLineage.useFile(lineageFile)
+        WriteLineage.shared.reset()
+        WriteLineage.shared.useFile(lineageFile)
 
-        XCTAssertTrue(WriteLineage.history(for: "key").entries.isEmpty)
+        XCTAssertTrue(WriteLineage.shared.history(for: "key").entries.isEmpty)
     }
 
     func testAnEarlierOwnSaveIsKeptWhenTheNewestTextIsOverTheSizeCap() throws {
@@ -513,7 +513,7 @@ final class OwnWriteLineageTests: XCTestCase {
         note.content = "short\n" + String(repeating: "x", count: WriteLineage.newestBodyLimit + 10)
         store.save(note)
         try writeOutside(note.id, "short")
-        XCTAssertNil(WriteLineage.history(for: NoteStore.lineageKey(try activeFile())).newestBody)
+        XCTAssertNil(WriteLineage.shared.history(for: NoteStore.lineageKey(try activeFile())).newestBody)
         store.conflictVersionsProvider = { _ in [intermediate] }
         store.otherVersionsRemover = { _ in }
 
@@ -526,22 +526,22 @@ final class OwnWriteLineageTests: XCTestCase {
         let note = makeNote("text")
         store.save(note)
         let key = NoteStore.lineageKey(try activeFile())
-        XCTAssertFalse(WriteLineage.history(for: key).entries.isEmpty)
+        XCTAssertFalse(WriteLineage.shared.history(for: key).entries.isEmpty)
 
         store.archive(note)
-        XCTAssertTrue(WriteLineage.history(for: key).entries.isEmpty, "archiving kept the old path's lineage")
+        XCTAssertTrue(WriteLineage.shared.history(for: key).entries.isEmpty, "archiving kept the old path's lineage")
 
         store.restore(note)
         let restored = NoteStore.lineageKey(try activeFile())
         store.save(note)
-        XCTAssertFalse(WriteLineage.history(for: restored).entries.isEmpty)
+        XCTAssertFalse(WriteLineage.shared.history(for: restored).entries.isEmpty)
         store.archive(note)
         store.deleteForever(note)
         let trashed = try XCTUnwrap(FileManager.default.contentsOfDirectory(
             at: store.trashURL, includingPropertiesForKeys: nil).first)
-        WriteLineage.record(body: "text", for: NoteStore.lineageKey(trashed))
+        WriteLineage.shared.record(body: "text", for: NoteStore.lineageKey(trashed))
         XCTAssertEqual(store.purgeExpiredTrash(now: clock.now().addingTimeInterval(NoteStore.trashRetention + 1)), 1)
-        XCTAssertTrue(WriteLineage.history(for: NoteStore.lineageKey(trashed)).entries.isEmpty)
+        XCTAssertTrue(WriteLineage.shared.history(for: NoteStore.lineageKey(trashed)).entries.isEmpty)
     }
 
     func testALeftStorageRootForgetsItsLineage() throws {
@@ -551,7 +551,7 @@ final class OwnWriteLineageTests: XCTestCase {
 
         store.reconfigure(rootURL: root.appendingPathComponent("elsewhere"))
 
-        XCTAssertTrue(WriteLineage.history(for: key).entries.isEmpty)
+        XCTAssertTrue(WriteLineage.shared.history(for: key).entries.isEmpty)
     }
 
     // MARK: - A conflict version that equals an earlier write is dropped only if it is our own save

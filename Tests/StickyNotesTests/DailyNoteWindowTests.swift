@@ -207,7 +207,7 @@ import XCTest
         }
         walk(try XCTUnwrap(controller.window?.contentView))
 
-        XCTAssertEqual(found, 4, "expected the hide, collapse, pin and colour buttons")
+        XCTAssertEqual(found, 5, "expected the hide, collapse, pin, colour and merge buttons")
     }
 
     func testTheWindowHasAColourButtonAndPickingAColourIsSaved() throws {

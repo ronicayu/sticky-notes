@@ -11,6 +11,8 @@ import AppKit
     func setColor(_ color: NoteColor)
     func toggleCollapse()
     func showFindBar()
+    var hasOtherVersions: Bool { get }
+    func mergeOtherVersions()
 }
 
 extension NoteWindowController: NoteMenuChrome {}
@@ -87,6 +89,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         menu.addItem(.separator())
         add("Find in Note", #selector(find), key: "f", to: menu)
         add("Labels…", #selector(showLabels), key: "l", modifiers: [.command, .option], to: menu)
+        add("Merge Other Versions", #selector(mergeOtherVersions), key: "", to: menu)
         menu.addItem(.separator())
 
         for (index, color) in NoteMenu.colors.enumerated() {
@@ -123,6 +126,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
     // MARK: - Actions
 
     @objc private func showActionPalette() { showActions() }
+    @objc private func mergeOtherVersions() { keyChrome?.mergeOtherVersions() }
     @objc private func find() { keyChrome?.showFindBar() }
     @objc private func fitToText() { keyNote()?.fitToText() }
     @objc private func showLabels() { keyNote()?.showLabelMenu() }
@@ -191,6 +195,8 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         case #selector(toggleCollapse):
             item.state = note.isCollapsed ? .on : .off
             return true
+        case #selector(mergeOtherVersions):
+            return note.hasOtherVersions
         case #selector(find):
             return !note.isCollapsed
         case #selector(fitToText):

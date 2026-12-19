@@ -189,6 +189,11 @@ final class Settings {
         machineFilesFolder.appendingPathComponent("write-lineage.json")
     }
 
+    /// Where this Mac keeps which trashed files it put there itself.
+    var trashLedgerURL: URL {
+        machineFilesFolder.appendingPathComponent("trashed-here.json")
+    }
+
     /// Where a storage switch remembers what each root held when it was left.
     var switchRecordsURL: URL {
         machineFilesFolder.appendingPathComponent("storage-switch-records.json")

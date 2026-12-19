@@ -10,9 +10,11 @@ import AppKit
     /// suite and a fixed clock.
     public convenience override init() {
         let settings = Settings(defaults: .standard)
-        WriteLineage.useFile(settings.writeLineageURL)
+        let root = settings.preferredStorageRoot
+        WriteLineage.shared.useFile(settings.writeLineageURL)
+        TrashLedger.shared.useFile(settings.trashLedgerURL)
         self.init(
-            store: NoteStore(rootURL: settings.preferredStorageRoot),
+            store: NoteStore(rootURL: root),
             settings: settings,
             clock: SystemClock()
         )
@@ -97,7 +99,7 @@ import AppKit
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        WriteLineage.saveNow()
+        WriteLineage.shared.saveNow()
     }
 
     /// The lineage is saved on a long delay, so a sleep saves it at once: the Mac
@@ -105,7 +107,7 @@ import AppKit
     private func saveLineageBeforeSleep() {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { _ in WriteLineage.saveNow() }
+        ) { _ in WriteLineage.shared.saveNow() }
     }
 
     enum UnsavedNotesChoice { case keepTrying, quitAnyway }

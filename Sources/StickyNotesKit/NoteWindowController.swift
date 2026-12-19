@@ -104,6 +104,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     let dateLabel: NSTextField
     let footerView: NSView
     let labelButton: NSButton
+    let versionsButton: NSButton
     let labelStack: NSStackView
     /// Container that holds titleField + scrollView + footer. We collapse the
     /// note by forcing this view's height to 0; otherwise its subviews'
@@ -305,6 +306,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             symbol: "tag",
             tooltip: "Add or edit labels"
         )
+        versionsButton = NoteWindowController.makeChromeButton(
+            symbol: "arrow.triangle.merge",
+            tooltip: "Another version of this note exists. Click to merge it in."
+        )
         labelStack = NSStackView()
         labelStack.translatesAutoresizingMaskIntoConstraints = false
         labelStack.orientation = .horizontal
@@ -371,6 +376,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         footerView.addSubview(dateLabel)
         footerView.addSubview(labelStack)
         footerView.addSubview(labelButton)
+        footerView.addSubview(versionsButton)
 
         backgroundView.addSubview(bodyContainer)
         backgroundView.addSubview(dragZone)
@@ -473,7 +479,12 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             labelButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             labelStack.leadingAnchor.constraint(equalTo: dateLabel.trailingAnchor, constant: 6),
-            labelStack.trailingAnchor.constraint(lessThanOrEqualTo: labelButton.leadingAnchor, constant: -6),
+            versionsButton.trailingAnchor.constraint(equalTo: labelButton.leadingAnchor),
+            versionsButton.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+            versionsButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            versionsButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+
+            labelStack.trailingAnchor.constraint(lessThanOrEqualTo: versionsButton.leadingAnchor, constant: -6),
             labelStack.centerYAnchor.constraint(equalTo: footerView.centerYAnchor)
         ])
 
@@ -543,6 +554,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         updatePinButton()
         labelButton.target = self
         labelButton.action = #selector(showLabelMenu)
+        versionsButton.target = self
+        versionsButton.action = #selector(mergeOtherVersions)
+        versionsButton.setAccessibilityLabel("Another version of this note exists. Merge it in.")
+        updateVersionsMarker()
 
         backgroundView.onHoverChange = { [weak self] hovering in
             self?.isHovering = hovering
@@ -1574,6 +1589,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // MARK: - External change sync
 
     @objc private func storeDidChange(_ notification: Notification) {
+        updateVersionsMarker()
         // A save by this store is already in memory, and another note's save
         // is not about this file: neither is worth a disk read.
         if case let .saved(id) = NoteStore.change(in: notification) {
@@ -1589,6 +1605,24 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         // this note is one of them.
         if case let .external(ids) = NoteStore.change(in: notification), !ids.contains(note.id) { return }
         handleStoreChange()
+    }
+
+    /// A small merge mark in the footer while the note has other versions that this Mac
+    /// may not merge on its own; it goes when they are gone.
+    private func updateVersionsMarker() {
+        let show = store.hasOtherVersions(id: note.id)
+        versionsButton.isHidden = !show
+        versionsButton.alphaValue = show ? 1 : 0
+    }
+
+    var isShowingOtherVersions: Bool { !versionsButton.isHidden }
+    var hasOtherVersions: Bool { store.hasOtherVersions(id: note.id) }
+
+    /// The person's command (the footer mark, or Note > Merge Other Versions): their action
+    /// is the authority to write the merge.
+    @objc func mergeOtherVersions() {
+        store.mergeOtherVersions(id: note.id)
+        updateVersionsMarker()
     }
 
     @objc func handleStoreChange() {

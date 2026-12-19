@@ -966,7 +966,7 @@ final class NoteDocumentTests: XCTestCase {
         elsewhere.updatedAt = Date(timeIntervalSince1970: 1_900_000_000)
         store.save(elsewhere)
         // The other Mac's write is not one of this Mac's.
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
 
         document.setBody("created here")
         scheduler.advance(by: 1)

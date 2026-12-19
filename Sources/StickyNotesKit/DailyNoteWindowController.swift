@@ -35,6 +35,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     private let colorButton: NSButton
     private let pin = PinControl()
     private let pinButton: NSButton
+    private let versionsButton: NSButton
     private let backgroundView: HoverTrackingView
     /// The Markdown editor this window hosts. Its pasted images go to the same
     /// attachments folder as everyone else's, although the daily note itself is
@@ -124,6 +125,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         )
 
         pinButton = pin.button
+        versionsButton = DailyNoteWindowController.makeChromeButton(
+            symbol: "arrow.triangle.merge",
+            tooltip: "Another version of this note exists. Click to merge it in."
+        )
+
         editor = MarkdownEditorController(store: store, clock: clock, options: .daily)
 
         scrollView = NSScrollView()
@@ -157,6 +163,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             self?.isHovering = hovering
             self?.updateAlpha()
         }
+        versionsButton.target = self
+        versionsButton.action = #selector(mergeOtherVersions)
+        versionsButton.setAccessibilityLabel("Another version of this note exists. Merge it in.")
+        versionsButton.isHidden = true
+        dailyDocument.otherVersionsDidChange = { [weak self] in self?.updateVersionsMarker() }
         dragZone.delegate = self
 
         dailyDocument.isEditing = { [weak self] in
@@ -220,6 +231,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         backgroundView.addSubview(collapseButton)
         backgroundView.addSubview(colorButton)
         backgroundView.addSubview(pinButton)
+        backgroundView.addSubview(versionsButton)
         backgroundView.addSubview(scrollView)
 
         window.contentView = content
@@ -235,7 +247,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             dragZone.heightAnchor.constraint(equalToConstant: DailyNoteWindowController.chromeHeight),
 
             dateLabel.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 30),
-            dateLabel.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -8),
+            dateLabel.trailingAnchor.constraint(equalTo: versionsButton.leadingAnchor, constant: -8),
             dateLabel.topAnchor.constraint(equalTo: dragZone.topAnchor),
             dateLabel.bottomAnchor.constraint(equalTo: dragZone.bottomAnchor),
 
@@ -258,6 +270,11 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
             pinButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
             pinButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
             pinButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+
+            versionsButton.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor),
+            versionsButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
+            versionsButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            versionsButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             scrollView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 6),
             scrollView.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -6),
@@ -459,6 +476,22 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
     /// `DailyDocument.createTodaysFileIfMissing`.
     func createTodaysFileIfMissing() {
         dailyDocument.createTodaysFileIfMissing()
+    }
+
+    // MARK: - Other versions
+
+    private func updateVersionsMarker() {
+        versionsButton.isHidden = !dailyDocument.hasOtherVersions
+        versionsButton.alphaValue = dailyDocument.hasOtherVersions ? 1 : 0
+    }
+
+    var isShowingOtherVersions: Bool { !versionsButton.isHidden }
+    var hasOtherVersions: Bool { dailyDocument.hasOtherVersions }
+
+    /// The person's command: their action is the authority to write the merge.
+    @objc func mergeOtherVersions() {
+        dailyDocument.mergeOtherVersions()
+        updateVersionsMarker()
     }
 
     // MARK: - Collapse / expand

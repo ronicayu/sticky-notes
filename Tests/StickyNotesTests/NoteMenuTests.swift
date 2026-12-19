@@ -91,6 +91,7 @@ import XCTest
             ("Actions…", "k", .command),
             ("Find in Note", "f", .command),
             ("Labels…", "l", [.command, .option]),
+            ("Merge Other Versions", "", .command),
             ("Yellow", "1", .command), ("Pink", "2", .command), ("Orange", "3", .command),
             ("Green", "4", .command), ("Blue", "5", .command), ("Purple", "6", .command),
             ("Gray", "7", .command),
@@ -115,6 +116,125 @@ import XCTest
     func testTheColourItemsFollowTheColourMenuOrder() {
         let titles = menu.items.filter { $0.image != nil }.map(\.title)
         XCTAssertEqual(titles, NoteColor.allCases.map(\.displayName))
+    }
+
+    // MARK: - Other versions
+
+    /// Conflict versions of the note's file, with a file for the version text. This Mac wrote no
+    /// part of the file as far as its lineage knows, so it may not merge them on its own.
+    private func giveOtherVersion(to controller: NoteWindowController) throws -> (resolved: () -> Int, remove: () -> Void) {
+        let version = root.appendingPathComponent("version-\(UUID().uuidString).md")
+        try "---\nid: \(controller.noteDocument.buffer.id.uuidString)\nupdated: 2030-01-01T00:00:00Z\n---\nbody\nfrom the other Mac\n"
+            .write(to: version, atomically: true, encoding: .utf8)
+        var resolved = 0
+        var present = true
+        store.conflictVersionsProvider = { _ in
+            present ? [.init(url: version, markResolved: { resolved += 1; present = false })] : []
+        }
+        store.otherVersionsRemover = { _ in present = false }
+        store.lineage.reset()
+        // The versions are marked resolved on the calling thread, so the count is final when the call returns.
+        store.offMain = .inline
+        return ({ resolved }, { present = false })
+    }
+
+    func testANoteWithAnotherVersionThisMacMayNotMergeShowsAMarkerAndTheCommandMergesIt() throws {
+        let controller = openNote()
+        keyNote = controller
+        XCTAssertFalse(controller.isShowingOtherVersions)
+        let versions = try giveOtherVersion(to: controller)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
+        let before = try Data(contentsOf: file)
+
+        store.resolveConflicts()
+
+        XCTAssertTrue(controller.isShowingOtherVersions, "the marker is not shown")
+        XCTAssertEqual(try Data(contentsOf: file), before, "the sweep wrote")
+        menu.update()
+        XCTAssertTrue(try item("Merge Other Versions").isEnabled)
+
+        try perform("Merge Other Versions")
+
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("from the other Mac"))
+        XCTAssertEqual(versions.resolved(), 1)
+        XCTAssertFalse(controller.isShowingOtherVersions, "the marker stays after the merge")
+        menu.update()
+        XCTAssertFalse(try item("Merge Other Versions").isEnabled)
+    }
+
+    func testTheMarkerGoesWhenTheVersionsAreGone() throws {
+        let controller = openNote()
+        let versions = try giveOtherVersion(to: controller)
+        store.resolveConflictsInBackground()
+        XCTAssertTrue(controller.isShowingOtherVersions)
+
+        versions.remove()
+        store.resolveConflictsInBackground()
+
+        XCTAssertFalse(controller.isShowingOtherVersions)
+    }
+
+    func testTheMarkerGoesWhenTheVersionsAreGoneAfterAnAskAboutOneFile() throws {
+        let controller = openNote()
+        let versions = try giveOtherVersion(to: controller)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
+        store.resolveConflictsInBackground(files: [file])
+        XCTAssertTrue(controller.isShowingOtherVersions)
+
+        versions.remove()
+        store.resolveConflictsInBackground(files: [file])
+
+        XCTAssertFalse(controller.isShowingOtherVersions)
+    }
+
+    func testTheMarkerGoesWhenThePersonEditsTheNoteAndThisMacMergesTheVersion() throws {
+        let controller = openNote()
+        keyNote = controller
+        let versions = try giveOtherVersion(to: controller)
+        store.resolveConflictsInBackground()
+        XCTAssertTrue(controller.isShowingOtherVersions)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
+
+        try perform("Blue")
+        XCTAssertTrue(controller.flushPendingSave())
+        store.resolveConflictsInBackground()
+
+        XCTAssertEqual(versions.resolved(), 1, "the version was not merged")
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("from the other Mac"))
+        XCTAssertFalse(controller.isShowingOtherVersions, "the marker stays after the merge")
+    }
+
+    func testTheMarkerStaysWhenTheCommandCouldNotWriteTheMerge() throws {
+        let controller = openNote()
+        keyNote = controller
+        _ = try giveOtherVersion(to: controller)
+        store.resolveConflictsInBackground()
+        XCTAssertTrue(controller.isShowingOtherVersions)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
+        let before = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: store.activeURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.activeURL.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+
+        try perform("Merge Other Versions")
+
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertTrue(controller.isShowingOtherVersions, "the marker went although nothing was merged")
+    }
+
+    private func buttons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
+    }
+
+    func testTheMarkerHasAVoiceOverLabelAndATooltip() throws {
+        let controller = openNote()
+        let button = try XCTUnwrap(buttons(in: controller.window?.contentView)
+            .first { $0.toolTip?.contains("Another version of this note exists") == true })
+        XCTAssertTrue(try XCTUnwrap(button.accessibilityLabel()).contains("Another version of this note exists"))
     }
 
     // MARK: - Validation
@@ -145,9 +265,10 @@ import XCTest
         keyNote = controller
         canCycle = true
         menu.update()
-        for item in menu.items where !item.isSeparatorItem {
+        for item in menu.items where !item.isSeparatorItem && item.title != "Merge Other Versions" {
             XCTAssertTrue(item.isEnabled, "\(item.title) is disabled for a key note")
         }
+        XCTAssertFalse(try item("Merge Other Versions").isEnabled, "no other version is there to merge")
         XCTAssertEqual(try item("Yellow").state, .on)
         XCTAssertEqual(try item("Pink").state, .off)
         XCTAssertEqual(try item("Float on Top").state, .on)
