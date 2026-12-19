@@ -119,12 +119,12 @@ final class ActionPaletteController: NSWindowController, NSTableViewDataSource, 
     /// now. `onRun` is given the command after the palette has gone.
     init(
         menus: @escaping () -> [NSMenu], flattening: Set<String> = [],
-        gather: @escaping ([NSMenu], Set<String>) -> [PaletteCommand] = { ActionPalette.commands(from: $0, flattening: $1) },
+        gather: (([NSMenu], Set<String>) -> [PaletteCommand])? = nil,
         onRun: @escaping (PaletteCommand) -> Void, onDismiss: @escaping (Dismissal) -> Void
     ) {
         self.menus = menus
         self.flattening = flattening
-        self.gather = gather
+        self.gather = gather ?? { ActionPalette.commands(from: $0, flattening: $1) }
         self.onRun = onRun
         self.onDismiss = onDismiss
 
