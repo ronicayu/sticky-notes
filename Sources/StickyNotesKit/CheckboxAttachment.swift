@@ -420,6 +420,72 @@ final class TodoTextView: NSTextView {
         return window.convertToScreen(convert(inView, to: nil))
     }
 
+    /// The system's text menu with the formatting commands in front, so that what the keys do is
+    /// there for someone who does not know them. The keys shown are those of `EditorShortcuts`.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard menu.items.first?.title != "Format" else { return menu }
+        let format = NSMenu(title: "Format")
+        let order: [EditorCommand] = [.bold, .italic, .strikethrough, .code, .link]
+            + (1...6).map { EditorCommand.heading($0) } + [.toggleTask]
+        for command in order {
+            if case .heading(1) = command { format.addItem(.separator()) }
+            if case .toggleTask = command { format.addItem(.separator()) }
+            let item = NSMenuItem(title: command.title, action: #selector(formatMenuItemChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+            if let shortcut = EditorShortcuts.all.first(where: { $0.command == command }) {
+                item.keyEquivalent = shortcut.key
+                item.keyEquivalentModifierMask = shortcut.modifiers
+            }
+            format.addItem(item)
+        }
+        let entry = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        entry.submenu = format
+        menu.insertItem(entry, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func formatMenuItemChosen(_ sender: NSMenuItem) {
+        guard let command = sender.representedObject as? EditorCommand, !hasMarkedText() else { return }
+        _ = perform(command)
+    }
+
+    /// Where the pointer is not the text cursor: an arrow over a checkbox, which a click toggles
+    /// rather than edits, and a pointing hand over a link.
+    func cursorRegions() -> [(rect: NSRect, cursor: NSCursor)] {
+        guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return [] }
+        var regions: [(rect: NSRect, cursor: NSCursor)] = []
+        let visible = visibleRect
+        let full = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.checkboxRange, in: full, options: []) { value, range, _ in
+            guard value is NSValue else { return }
+            let rect = self.boundingRectInView(for: range, lm: lm, tc: tc)
+            if !rect.isEmpty, rect.intersects(visible) { regions.append((rect, .arrow)) }
+        }
+        storage.enumerateAttribute(.link, in: full, options: []) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { rect, _ in
+                let placed = rect.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+                if placed.width > 0, placed.intersects(visible) { regions.append((placed, .pointingHand)) }
+            }
+        }
+        return regions
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for region in cursorRegions() { addCursorRect(region.rect.intersection(visibleRect), cursor: region.cursor) }
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        window?.invalidateCursorRects(for: self)
+    }
+
     private func checkboxStartIndex(at point: NSPoint) -> Int? {
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer else { return nil }
         let full = NSRange(location: 0, length: storage.length)

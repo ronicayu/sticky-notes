@@ -216,7 +216,10 @@ final class SlashReplacement: NSObject {
             layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
             touched = true
         }
-        if touched { layoutManager.ensureLayout(for: layoutManager.textContainers[0]) }
+        if touched {
+            layoutManager.ensureLayout(for: layoutManager.textContainers[0])
+            textView.window?.invalidateCursorRects(for: textView)
+        }
     }
 
     /// The text whose markers may need another look, or nil for all of it.

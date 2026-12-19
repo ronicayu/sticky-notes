@@ -33,13 +33,13 @@ extension MarkdownStyler {
     private static let codePadding: CGFloat = 6
 
     private static func paragraphStyle(
-        indent: CGFloat = 0, before: CGFloat = 0, after: CGFloat = paragraphSpacing
+        indent: CGFloat = 0, before: CGFloat = 0, after: CGFloat? = nil
     ) -> NSParagraphStyle {
         let style = (bodyParagraphStyle().mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         style.paragraphSpacingBefore = before
-        style.paragraphSpacing = after
+        style.paragraphSpacing = after ?? paragraphSpacing
         return style
     }
 
