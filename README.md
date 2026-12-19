@@ -39,22 +39,9 @@ Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/si
 
 ## Install
 
-Grab the latest `StickyNotes.app` from the [Releases](../../releases) page, drag it into `/Applications`, and launch it.
+Download the latest `.dmg` from the [Releases](../../releases) page, open it, and drag Sticky Notes into `Applications`.
 
-Because the released build is ad-hoc signed (no Apple Developer account), macOS will block the first launch. Either:
-
-- Right-click the app → **Open** → confirm, or
-- Open **System Settings → Privacy & Security**, scroll down, and click **"Open Anyway"** for StickyNotes.
-
-If you do have a Developer ID, `build-app.sh` will sign and notarize properly, and that block goes away:
-
-```bash
-SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-NOTARY_PROFILE=notary-profile \
-./scripts/build-app.sh
-```
-
-(`NOTARY_PROFILE` comes from `xcrun notarytool store-credentials`. Omit it to sign without notarizing.)
+The app is signed and notarized, so it opens without a Gatekeeper warning, and it updates itself: choose **Check for Updates…** in the menu bar menu. See [docs/updates.md](docs/updates.md) for how releases and updates work.
 
 The first time you trigger a global hotkey, macOS may ask you to grant Accessibility permission. Without it the hotkeys silently do nothing — Sticky Notes shows a warning in its menu until it's granted, and clicking that warning opens the right System Settings pane.
 

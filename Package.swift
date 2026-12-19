@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     dependencies: [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "2.0.0"),
-        .package(url: "https://github.com/apple/swift-markdown", from: "0.4.0")
+        .package(url: "https://github.com/apple/swift-markdown", from: "0.4.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0")
     ],
     targets: [
         // All app code lives here so the test target can import it. The
@@ -15,14 +16,20 @@ let package = Package(
             name: "StickyNotesKit",
             dependencies: [
                 .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts"),
-                .product(name: "Markdown", package: "swift-markdown")
+                .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "Sparkle", package: "Sparkle")
             ],
             path: "Sources/StickyNotesKit"
         ),
         .executableTarget(
             name: "StickyNotes",
             dependencies: ["StickyNotesKit"],
-            path: "Sources/StickyNotes"
+            path: "Sources/StickyNotes",
+            linkerSettings: [
+                // scripts/build-app.sh copies Sparkle.framework into
+                // Contents/Frameworks, which is where the app looks for it.
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
+            ]
         ),
         .testTarget(
             name: "StickyNotesTests",

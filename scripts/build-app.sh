@@ -26,7 +26,7 @@ cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/${EXEC_NAME}"
 cp Resources/Info.plist "${APP_DIR}/Contents/Info.plist"
 
 # Substitute the version placeholder in the copied Info.plist. Pass VERSION
-# explicitly (e.g. release.sh does this) or fall back to the latest git tag.
+# explicitly (CI does this) or fall back to the latest git tag.
 # `|| true` matters: with `set -euo pipefail`, a repo with no tags — a fresh
 # clone, or a CI checkout that didn't fetch them — makes `git describe` exit
 # 128 and takes the whole script down before the bundle is assembled.
@@ -59,37 +59,67 @@ cp Resources/AppIcon.icns "${APP_DIR}/Contents/Resources/AppIcon.icns"
 cp Resources/MenuBarIcon.png "${APP_DIR}/Contents/Resources/MenuBarIcon.png"
 cp Resources/MenuBarIcon@2x.png "${APP_DIR}/Contents/Resources/MenuBarIcon@2x.png"
 
-# Signing.
-#
-# With a Developer ID identity in SIGN_IDENTITY the app is signed properly and,
-# when notarization credentials are also present, submitted to Apple. Without
-# them we fall back to ad-hoc signing, which still runs but leaves macOS
-# showing the "unidentified developer" block on first launch.
+# Updates: Sparkle only starts when the plist names a feed and its public key.
+if [ -n "${SPARKLE_PUBLIC_KEY:-}" ]; then
+    PLIST="${APP_DIR}/Contents/Info.plist"
+    plutil -insert SUFeedURL -string "${SPARKLE_FEED_URL:-https://ronicayu.github.io/sticky-notes/appcast.xml}" "${PLIST}"
+    plutil -insert SUPublicEDKey -string "${SPARKLE_PUBLIC_KEY}" "${PLIST}"
+    plutil -insert SURequireSignedFeed -bool true "${PLIST}"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool true "${PLIST}"
+    plutil -insert SUAllowsAutomaticUpdates -bool false "${PLIST}"
+    plutil -insert SUSendProfileInfo -bool false "${PLIST}"
+fi
+
+# Sparkle.framework comes from the package's binary artifact.
+SPARKLE_FRAMEWORK="$(find .build/artifacts/sparkle -type d -name Sparkle.framework -path '*macos-arm64_x86_64*' | head -1)"
+if [ -z "${SPARKLE_FRAMEWORK}" ]; then
+    echo "error: Sparkle.framework not found; run 'swift package resolve'" >&2
+    exit 1
+fi
+mkdir -p "${APP_DIR}/Contents/Frameworks"
+ditto "${SPARKLE_FRAMEWORK}" "${APP_DIR}/Contents/Frameworks/Sparkle.framework"
+
+# Signing, inside out and without --deep. A "Developer ID Application:"
+# identity in SIGN_IDENTITY gives the hardened runtime and a secure timestamp,
+# which notarization requires; anything else is signed ad hoc. Notarization
+# runs only in CI (.github/workflows/release.yml).
 #
 #   SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-#   NOTARY_PROFILE=notary-profile   # from: xcrun notarytool store-credentials
-if [ -n "${SIGN_IDENTITY:-}" ]; then
-    echo "==> signing with ${SIGN_IDENTITY}"
-    codesign --force --deep --options runtime --timestamp \
-             --sign "${SIGN_IDENTITY}" "${APP_DIR}"
-
-    if [ -n "${NOTARY_PROFILE:-}" ]; then
-        ZIP_PATH="build/${APP_NAME}.zip"
-        echo "==> notarizing (waits on Apple, usually a few minutes)"
-        ditto -c -k --keepParent "${APP_DIR}" "${ZIP_PATH}"
-        xcrun notarytool submit "${ZIP_PATH}" \
-              --keychain-profile "${NOTARY_PROFILE}" --wait
-        # Staple so the app validates without a network round trip.
-        xcrun stapler staple "${APP_DIR}"
-        rm -f "${ZIP_PATH}"
-        echo "==> notarized and stapled"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+sign() {
+    if [[ "${SIGN_IDENTITY}" == "Developer ID Application:"* ]]; then
+        codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "$@"
     else
-        echo "==> signed but not notarized (set NOTARY_PROFILE to notarize)"
+        codesign --force --sign - "$@"
     fi
+}
+# Sparkle's nested code keeps its own entitlements (Downloader.xpc has some).
+sign_nested() {
+    local target="$1"
+    if [[ "${SIGN_IDENTITY}" == "Developer ID Application:"* ]]; then
+        codesign --force --options runtime --timestamp --preserve-metadata=entitlements \
+                 --sign "${SIGN_IDENTITY}" "${target}"
+    else
+        codesign --force --sign - "${target}"
+    fi
+}
+
+if [[ "${SIGN_IDENTITY}" == "Developer ID Application:"* ]]; then
+    echo "==> signing with ${SIGN_IDENTITY}"
 else
     echo "==> ad-hoc signing (set SIGN_IDENTITY for a distributable build)"
-    codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 fi
+# Sparkle's documented order: XPC services, Autoupdate, Updater.app, framework.
+SPARKLE_B="${APP_DIR}/Contents/Frameworks/Sparkle.framework/Versions/B"
+for nested in "${SPARKLE_B}/XPCServices/Installer.xpc" "${SPARKLE_B}/XPCServices/Downloader.xpc" \
+              "${SPARKLE_B}/Autoupdate" "${SPARKLE_B}/Updater.app" \
+              "${APP_DIR}/Contents/Frameworks/Sparkle.framework"; do
+    sign_nested "${nested}"
+done
+sign "${APP_DIR}"
+
+# The signature must survive the assembly intact.
+codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
 
 echo "==> done: ${APP_DIR}"
 echo

@@ -1,0 +1,136 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Third-party actions are pinned to a commit: this job can write
+      # releases, and a tag can be moved to different code.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # The build number is the commit count, which a shallow clone
+          # undercounts.
+          fetch-depth: 0
+
+      # Checkout can turn an annotated tag into a lightweight one; fetch the
+      # tag object so its message is available.
+      - name: Fetch the tag object
+        run: git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+
+      # Build numbers must grow with every release, and only main's history is
+      # ordered.
+      - name: Require a commit on main
+        run: |
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${TAG} points at a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Extract version and release notes
+        id: version
+        run: |
+          echo "VERSION=${TAG#v}" >> "$GITHUB_OUTPUT"
+          notes="$RUNNER_TEMP/release-notes.md"
+          if [ "$(git cat-file -t "refs/tags/${TAG}")" = tag ]; then
+            git for-each-ref "refs/tags/${TAG}" --format='%(contents)' > "$notes"
+          else
+            : > "$notes"
+          fi
+          if [ -n "$(tr -d '[:space:]' < "$notes")" ]; then
+            echo "HAS_NOTES=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "HAS_NOTES=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Swift version
+        run: swift --version
+
+      # Same suite as ci.yml; a tag can point at a commit CI never saw.
+      - name: Build tests (strict concurrency)
+        run: swift build --build-tests -Xswiftc -strict-concurrency=complete
+
+      - name: Run tests
+        run: swift test --skip-build
+
+      # The script sets up a temporary keychain with the Developer ID
+      # certificate, then builds, signs and packages.
+      - name: Build, sign app bundle and DMG
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Without it the app has no update feed.
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: bash .github/scripts/sign-macos.sh
+
+      - name: Notarize and staple DMG
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash .github/scripts/notarize-macos.sh "build/StickyNotes-${{ steps.version.outputs.VERSION }}.dmg"
+
+      - name: Verify the notarized DMG
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: bash .github/scripts/verify-release.sh "build/StickyNotes-${{ steps.version.outputs.VERSION }}.dmg"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: build/StickyNotes-${{ steps.version.outputs.VERSION }}.dmg
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          generate_release_notes: ${{ steps.version.outputs.HAS_NOTES != 'true' }}
+
+      # The feed lives on the gh-pages branch. Only plain X.Y.Z releases reach
+      # it; the DMG is already signed and notarized. Sparkle verifies the feed
+      # and the DMG against the public key in the app.
+      - name: Publish the signed update feed
+        if: ${{ !contains(steps.version.outputs.VERSION, '-') }}
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            echo "::warning::No SPARKLE_PRIVATE_KEY; the update feed was not updated"
+            exit 0
+          fi
+          dmg="build/StickyNotes-${VERSION}.dmg"
+          build="$(plutil -extract CFBundleVersion raw build/StickyNotes.app/Contents/Info.plist)"
+          sdk="$(.github/scripts/prepare-sparkle.sh)"
+          signature="$(printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - -p "$dmg")"
+          pages="$RUNNER_TEMP/pages"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git clone --quiet --branch gh-pages --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$pages"
+            [ -f "$pages/appcast.xml" ] && printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - --verify "$pages/appcast.xml"
+          else
+            git init --quiet -b gh-pages "$pages"
+            git -C "$pages" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+          python3 .github/scripts/update-appcast.py "$pages/appcast.xml" "$VERSION" "$build" "$dmg" "$signature" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/StickyNotes-${VERSION}.dmg"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - "$pages/appcast.xml"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - --verify "$pages/appcast.xml"
+          cd "$pages"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add appcast.xml
+          git commit --quiet -m "Publish signed update feed for v${VERSION}"
+          git push origin gh-pages
