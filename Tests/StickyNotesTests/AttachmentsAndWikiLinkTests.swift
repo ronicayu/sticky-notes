@@ -171,7 +171,6 @@ final class AttachmentsTests: XCTestCase {
 
     func testCellsCopiedWithAPictureOfThemselvesPasteAsText() throws {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("AttachmentsTests-\(UUID().uuidString)"))
-        addTeardownBlock { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("Name\tQty\nApple\t3", forType: .string)
         pasteboard.setData(try pngData(), forType: .png)

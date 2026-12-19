@@ -20,7 +20,7 @@ import XCTest
 
     private func editor(names: [String]? = ["Plan A", "Plan B", "Groceries", "Éclair recipe"]) -> MarkdownEditorController {
         let editor = MarkdownEditorController(text: "", store: store, clock: ManualClock(), options: .note)
-        if let names = names { editor.linkTargetProvider = { names } }
+        if let names = names { editor.linkTargetProvider = { names.map { WikiLink.Candidate(name: $0) } } }
         return editor
     }
 
@@ -117,5 +117,40 @@ import XCTest
         editor.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: editor.textView))
 
         XCTAssertEqual(editor.offeredLinkNames, [], "the caret is now outside the link")
+    }
+
+    func testAnAliasIsOfferedAndWrittenAfterTheTitleOfItsNote() {
+        var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: Date())
+        note.title = "Trip plan"
+        note.preserved.layout = [.verbatim("aliases: [Holiday, trip plan]")]
+        store.save(note)
+        let editor = editor(names: nil)
+
+        type("[[hol", into: editor)
+        XCTAssertEqual(editor.offeredLinkNames, ["Holiday"])
+        XCTAssertTrue(accept(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "[[Trip plan|Holiday]]", "Obsidian finds the note by its title")
+    }
+
+    func testCharactersThatBreakALinkAreLeftOutOfTheInsertedName() {
+        let editor = editor(names: ["C# notes | drafts [v2]"])
+        type("[[c", into: editor)
+
+        XCTAssertTrue(accept(in: editor))
+
+        XCTAssertEqual(editor.textView.string, "[[C notes drafts v2]]")
+    }
+
+    func testNothingIsOfferedInsideCode() {
+        let editor = editor()
+        type("```\n[[pl", into: editor)
+        XCTAssertEqual(editor.offeredLinkNames, [], "in a fenced block")
+        type("use `[[pl", into: editor)
+        XCTAssertEqual(editor.offeredLinkNames, [], "in a code span")
+        type("    [[pl", into: editor)
+        XCTAssertEqual(editor.offeredLinkNames, [], "in indented code")
+        type("a `x` [[pl", into: editor)
+        XCTAssertEqual(editor.offeredLinkNames, ["Plan A", "Plan B"], "after a closed code span")
     }
 }

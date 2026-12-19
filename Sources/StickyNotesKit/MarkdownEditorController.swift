@@ -58,7 +58,7 @@ final class SlashReplacement: NSObject {
     var onLabelTyped: ((String) -> Void)?
     /// The names offered after `[[`: the titles of the notes in the store, unless the host says
     /// otherwise. Nil turns the completion off.
-    var linkTargetProvider: (() -> [String])?
+    var linkTargetProvider: (() -> [WikiLink.Candidate])?
 
     private let options: Options
     private let clock: AppClock
@@ -136,7 +136,7 @@ final class SlashReplacement: NSObject {
             guard let store = store else { return nil }
             return Attachments.resolve(reference, for: store)
         }
-        linkTargetProvider = { [weak store] in store.map { WikiLink.completionNames(in: $0.loadActive()) } ?? [] }
+        linkTargetProvider = { [weak store] in store.map { WikiLink.completionCandidates(in: $0.loadActive()) } ?? [] }
         restyler.allowsFrontmatter = options.hasFrontmatter
         textView.allowsFrontmatter = options.hasFrontmatter
         restyle()
@@ -772,9 +772,10 @@ final class SlashReplacement: NSObject {
             if unit == 0x5B, i > 0, str.character(at: i - 1) == 0x5B {
                 let start = i + 1
                 let typed = str.substring(with: NSRange(location: start, length: cursor - start))
-                let names = WikiLink.matches(for: typed, in: provider())
-                guard !names.isEmpty else { break }
-                showLinkCompletion(names, openedAt: i - 1, start: start)
+                guard !isInCode(at: i - 1) else { break }
+                let found = WikiLink.matches(for: typed, in: provider())
+                guard !found.isEmpty else { break }
+                showLinkCompletion(found, openedAt: i - 1, start: start)
                 return true
             }
             i -= 1
@@ -787,11 +788,25 @@ final class SlashReplacement: NSObject {
         if linkTriggerStart != nil { dismissLabelCompletion() }
     }
 
-    private func showLinkCompletion(_ names: [String], openedAt bracket: Int, start: Int) {
+    /// Whether `location` is in a fenced, indented or verbatim block, or in a code span.
+    private func isInCode(at location: Int) -> Bool {
+        let text = textStorage.string as NSString
+        let blocks = MarkdownBlocks(text, allowsFrontmatter: options.hasFrontmatter)
+        let line = blocks.lines[blocks.lineIndex(at: location)]
+        switch line.kind {
+        case .code, .fence, .rawBlock, .frontmatter: return true
+        default: break
+        }
+        let before = text.substring(with: NSRange(location: line.range.location, length: max(0, location - line.range.location)))
+        return before.filter { $0 == "`" }.count % 2 == 1
+    }
+
+    private func showLinkCompletion(_ candidates: [WikiLink.Candidate], openedAt bracket: Int, start: Int) {
         let panel = completionPanel()
         labelTriggerStart = nil
         linkTriggerStart = start
-        panel.setItems(names.map { .link($0) })
+        offeredCandidates = candidates
+        panel.setItems(candidates.map { .link($0.name) })
         positionLabelPanel(panel, below: bracket)
         if !panel.isVisible { panel.orderFront(nil) }
     }
@@ -802,8 +817,11 @@ final class SlashReplacement: NSObject {
         return labelPanel?.items.map(\.labelName) ?? []
     }
 
-    private func acceptLinkCompletion(_ name: String) {
+    private var offeredCandidates: [WikiLink.Candidate] = []
+
+    private func acceptLinkCompletion(_ picked: String) {
         guard let start = linkTriggerStart else { return }
+        let name = offeredCandidates.first { $0.name == picked }?.insertion ?? WikiLink.safeTarget(picked)
         let cursor = textView.selectedRange().location
         guard cursor >= start, cursor <= textStorage.length else {
             dismissLabelCompletion()

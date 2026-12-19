@@ -39,27 +39,49 @@ enum WikiLink {
         return components.url
     }
 
-    /// The names a note can be linked by: its title, or its first line when it has none, then its aliases.
-    static func names(of note: Note) -> [String] {
-        let summary = NoteSearch.summary(of: note).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (summary.isEmpty ? [] : [summary]) + note.aliases
+    /// A name offered after `[[`, and the text that goes between the brackets when it is picked.
+    struct Candidate: Equatable {
+        let name: String
+        let insertion: String
+        init(name: String, insertion: String? = nil) {
+            self.name = name
+            self.insertion = insertion ?? WikiLink.safeTarget(name)
+        }
+    }
+
+    /// `text` as the part of a link that names a note: Obsidian reads `#` as a heading, `^` as
+    /// a block and `|` as the start of the shown text, and `[` and `]` as the link's own edges.
+    static func safeTarget(_ text: String) -> String {
+        let cleaned = text.map { "#^|[]".contains($0) ? " " : $0 }.map(String.init).joined()
+        return cleaned.split(whereSeparator: { $0 == " " || $0 == "\n" }).joined(separator: " ")
     }
 
     /// Every name the notes can be linked by, without repeats, for the list that opens after `[[`.
-    static func completionNames(in notes: [Note]) -> [String] {
+    /// An alias is written `[[Title|alias]]`, so that the link names the note by its title, which
+    /// Obsidian looks files up by, and still reads as the alias.
+    static func completionCandidates(in notes: [Note]) -> [Candidate] {
         var seen = Set<String>()
-        var result: [String] = []
-        for name in notes.flatMap(names(of:)) where seen.insert(name.lowercased()).inserted { result.append(name) }
-        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        var result: [Candidate] = []
+        for note in notes {
+            let summary = NoteSearch.summary(of: note).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = safeTarget(summary)
+            if !summary.isEmpty, seen.insert(summary.lowercased()).inserted { result.append(Candidate(name: summary)) }
+            for alias in note.aliases where seen.insert(alias.lowercased()).inserted {
+                let shown = safeTarget(alias)
+                let insertion = title.isEmpty || title.lowercased() == shown.lowercased() ? shown : "\(title)|\(shown)"
+                result.append(Candidate(name: alias, insertion: insertion))
+            }
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    /// The names that start with, or hold, what has been typed, those that start with it first.
-    static func matches(for typed: String, in names: [String], limit: Int = 30) -> [String] {
+    /// The candidates whose names start with, or hold, what has been typed, those that start with it first.
+    static func matches(for typed: String, in candidates: [Candidate], limit: Int = 30) -> [Candidate] {
         func fold(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         let wanted = fold(typed.trimmingCharacters(in: .whitespaces))
-        guard !wanted.isEmpty else { return Array(names.prefix(limit)) }
-        let starting = names.filter { fold($0).hasPrefix(wanted) }
-        let holding = names.filter { !fold($0).hasPrefix(wanted) && fold($0).contains(wanted) }
+        guard !wanted.isEmpty else { return Array(candidates.prefix(limit)) }
+        let starting = candidates.filter { fold($0.name).hasPrefix(wanted) }
+        let holding = candidates.filter { !fold($0.name).hasPrefix(wanted) && fold($0.name).contains(wanted) }
         return Array((starting + holding).prefix(limit))
     }
 
