@@ -108,7 +108,8 @@ enum MarkdownStyler {
             storage: storage, source: source as NSString, table: table,
             baseFontSize: baseFontSize, baseFont: baseFont(),
             markerColor: markerColor, bodyColor: bodyTextColor,
-            linkColor: linkColor, codeColor: codeColor
+            linkColor: linkColor, codeColor: codeColor,
+            bodyParagraphStyle: bodyParagraphStyle()
         )
         visitor.visit(document)
 
@@ -431,6 +432,7 @@ private struct StylingVisitor: MarkupWalker {
     let bodyColor: NSColor
     let linkColor: NSColor
     let codeColor: NSColor
+    let bodyParagraphStyle: NSParagraphStyle
 
     // MARK: Block
 
@@ -523,7 +525,8 @@ private struct StylingVisitor: MarkupWalker {
         let markerRange = NSRange(location: markerStart, length: markerLength)
         storage.addAttribute(.foregroundColor, value: markerColor, range: markerRange)
 
-        let para = NSMutableParagraphStyle()
+        let para = (bodyParagraphStyle.mutableCopy() as? NSMutableParagraphStyle)
+            ?? NSMutableParagraphStyle()
         para.headIndent = headIndent
         para.firstLineHeadIndent = 0
         storage.addAttribute(.paragraphStyle, value: para, range: lineRange)

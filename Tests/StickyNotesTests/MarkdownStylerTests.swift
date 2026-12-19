@@ -45,6 +45,21 @@ import XCTest
         (haystack as NSString).range(of: needle).location
     }
 
+    // MARK: - Lists
+
+    func testListItemsKeepTheBodyLineHeightAndParagraphSpacing() throws {
+        let body = MarkdownStyler.bodyParagraphStyle()
+        for source in ["- bullet", "* star", "1. first"] {
+            let storage = styled(source)
+            let style = try XCTUnwrap(storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+                                      source)
+            XCTAssertEqual(style.lineHeightMultiple, body.lineHeightMultiple, source)
+            XCTAssertEqual(style.paragraphSpacing, body.paragraphSpacing, source)
+            XCTAssertGreaterThan(style.headIndent, CGFloat(0), "the hanging indent was lost: \(source)")
+            XCTAssertEqual(style.firstLineHeadIndent, CGFloat(0), source)
+        }
+    }
+
     // MARK: - Basic inline styling
 
     func testBoldMarkersAreTaggedAndInnerTextIsBold() {
