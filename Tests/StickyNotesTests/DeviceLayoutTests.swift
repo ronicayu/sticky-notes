@@ -596,9 +596,7 @@ import XCTest
         XCTAssertFalse(try XCTUnwrap(onDesktop.window).collectionBehavior.contains(.fullScreenAuxiliary))
 
         for (controller, level) in [(floating, NoteFloatLevel.desktop), (onDesktop, .floating)] {
-            let item = NSMenuItem()
-            item.representedObject = level.rawValue
-            controller.perform(NSSelectorFromString("pickFloatLevel:"), with: item)
+            controller.setFloatLevel(level)
         }
 
         XCTAssertFalse(try XCTUnwrap(floating.window).collectionBehavior.contains(.fullScreenAuxiliary),

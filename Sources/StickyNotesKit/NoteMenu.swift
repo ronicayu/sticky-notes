@@ -4,6 +4,10 @@ import AppKit
 @MainActor protocol NoteMenuChrome: AnyObject {
     var color: NoteColor { get }
     var isCollapsed: Bool { get }
+    var floatLevel: NoteFloatLevel { get }
+    var isTranslucent: Bool { get }
+    func setFloatLevel(_ level: NoteFloatLevel)
+    func setTranslucent(_ translucent: Bool)
     func setColor(_ color: NoteColor)
     func toggleCollapse()
     func showFindBar()
@@ -15,8 +19,8 @@ extension DailyNoteWindowController: NoteMenuChrome {}
 /// The Note menu: what the mouse-only chrome of a note does, on the keyboard.
 /// The app has no menu bar to show it in, but its key equivalents still run
 /// from the main menu. Every item acts on the note whose window is key and is
-/// disabled when none is. Find, the colours and Collapse also act on the daily
-/// note; Labels, Float on Top and Archive belong to stored notes. ⌘W is Archive
+/// disabled when none is. Find, the colours, Float on Top, Translucent and
+/// Collapse also act on the daily note; Labels and Archive belong to stored notes. ⌘W is Archive
 /// on a note and Close on the daily note, Settings and the panel.
 /// Each action calls the same method as the matching chrome button.
 ///
@@ -87,6 +91,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         menu.addItem(.separator())
 
         add("Float on Top", #selector(toggleFloat), key: "f", modifiers: [.command, .option], to: menu)
+        add("Translucent", #selector(toggleTranslucent), key: "t", modifiers: [.command, .option], to: menu)
         add("Collapse", #selector(toggleCollapse), key: "m", to: menu)
         menu.addItem(.separator())
         add(NoteMenu.archiveTitle, #selector(archive), key: "w", to: menu)
@@ -138,8 +143,13 @@ extension DailyNoteWindowController: NoteMenuChrome {}
     }
 
     @objc private func toggleFloat() {
-        guard !isKeyRepeat, let note = keyNote() else { return }
+        guard !isKeyRepeat, let note = keyChrome else { return }
         note.setFloatLevel(note.floatLevel == .floating ? .desktop : .floating)
+    }
+
+    @objc private func toggleTranslucent() {
+        guard !isKeyRepeat, let note = keyChrome else { return }
+        note.setTranslucent(!note.isTranslucent)
     }
 
     // MARK: - Validation
@@ -162,8 +172,10 @@ extension DailyNoteWindowController: NoteMenuChrome {}
             item.state = NoteMenu.colors.indices.contains(item.tag) && NoteMenu.colors[item.tag] == note.color ? .on : .off
             return true
         case #selector(toggleFloat):
-            guard let note = keyNote() else { return false }
             item.state = note.floatLevel == .floating ? .on : .off
+            return true
+        case #selector(toggleTranslucent):
+            item.state = note.isTranslucent ? .on : .off
             return true
         case #selector(toggleCollapse):
             item.state = note.isCollapsed ? .on : .off

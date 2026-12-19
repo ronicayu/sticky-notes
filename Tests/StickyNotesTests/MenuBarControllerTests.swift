@@ -116,6 +116,59 @@ import XCTest
         XCTAssertTrue(Set(chords).isDisjoint(with: editor), "a menu item takes a chord the note editor answers")
     }
 
+    func testTheNotesMenuHasFloatAllDeskAllAndTheTwoSwitches() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        for title in ["Float All", "Desk All", "Show Over Full-Screen Apps", "Hide Notes While Screen Sharing"] {
+            let found = try item(titled: title, in: menu)
+            XCTAssertTrue(found.target === desk, title)
+            XCTAssertNotNil(found.action, title)
+        }
+    }
+
+    func testTheSwitchItemsShowTheSettingsAndFlipThemLive() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        let fullScreen = try item(titled: "Show Over Full-Screen Apps", in: menu)
+        let sharing = try item(titled: "Hide Notes While Screen Sharing", in: menu)
+
+        menuBar.menuWillOpen(menu)
+        XCTAssertEqual(fullScreen.state, .on, "on by default")
+        XCTAssertEqual(sharing.state, .off, "off by default")
+        menuBar.menuDidClose(menu)
+
+        var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: clock.now())
+        note.content = "x"
+        store.save(note)
+        desk.presentWindow(for: note, activate: false)
+        let window = try XCTUnwrap(desk.windowControllers[note.id]?.window)
+
+        for item in [fullScreen, sharing] {
+            NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+        menuBar.menuWillOpen(menu)
+        XCTAssertEqual(fullScreen.state, .off)
+        XCTAssertEqual(sharing.state, .on)
+        menuBar.menuDidClose(menu)
+        XCTAssertFalse(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertEqual(window.sharingType, NSWindow.SharingType.none)
+    }
+
+    func testFloatAllAndDeskAllFromTheMenuMoveEveryNote() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+        var note = Note.makeNew(frame: NSRect(x: 0, y: 0, width: 240, height: 200), now: clock.now())
+        note.content = "x"
+        store.save(note)
+        desk.presentWindow(for: note, activate: false)
+        let controller = try XCTUnwrap(desk.windowControllers[note.id])
+
+        let deskAll = try item(titled: "Desk All", in: menu)
+        NSApp.sendAction(try XCTUnwrap(deskAll.action), to: deskAll.target, from: deskAll)
+        XCTAssertEqual(controller.floatLevel, .desktop)
+
+        let floatAll = try item(titled: "Float All", in: menu)
+        NSApp.sendAction(try XCTUnwrap(floatAll.action), to: floatAll.target, from: floatAll)
+        XCTAssertEqual(controller.floatLevel, .floating)
+    }
+
     func testTheStatusMenuHasTheCaptureAndManagementRows() throws {
         let menu = try XCTUnwrap(menuBar.statusMenu)
         for title in ["New Note", "New from Clipboard", "Find Note…", "Today's Daily Note", "Notes",

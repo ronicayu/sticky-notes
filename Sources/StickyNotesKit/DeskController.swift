@@ -212,6 +212,8 @@ import AppKit
         controller.onArchived = { [weak self] archived in
             self?.offerUndoForArchive(of: archived)
         }
+        controller.showsOverFullScreen = settings.showOverFullScreenApps
+        controller.hidesFromScreenSharing = settings.hideWhileScreenSharing
         controller.motionDuration = { [weak self] length in self?.motionDuration(length) ?? 0 }
         controller.archiveDestination = { [weak self] in self?.menuBarIconFrame?() }
         controller.onCollapsed = { [weak self] in self?.welcome.did(.collapse) }
@@ -733,7 +735,42 @@ import AppKit
             recovery.writeDaily(body: body, day: day)
         }
         controller.activateApp = { [weak self] in self?.activateApp() }
+        controller.showsOverFullScreen = settings.showOverFullScreenApps
+        controller.hidesFromScreenSharing = settings.hideWhileScreenSharing
         return controller
+    }
+
+    // MARK: - Float and Desk for every note
+
+    /// Put every note, and the daily note, at `level`. Nothing is written to a note file.
+    func setAllFloatLevels(_ level: NoteFloatLevel) {
+        for controller in windowControllers.values { controller.setFloatLevel(level) }
+        dailyNoteController?.setFloatLevel(level)
+    }
+
+    @objc func floatAll() { setAllFloatLevels(.floating) }
+    @objc func deskAll() { setAllFloatLevels(.desktop) }
+
+    /// Flip "Show Over Full-Screen Apps" and apply it to every window now.
+    @objc func toggleShowOverFullScreen() {
+        settings.showOverFullScreenApps.toggle()
+        applyWindowOptions()
+    }
+
+    /// Flip "Hide Notes While Screen Sharing" and apply it to every window now.
+    @objc func toggleHideWhileScreenSharing() {
+        settings.hideWhileScreenSharing.toggle()
+        applyWindowOptions()
+    }
+
+    private func applyWindowOptions() {
+        let over = settings.showOverFullScreenApps, hidden = settings.hideWhileScreenSharing
+        for controller in windowControllers.values {
+            controller.showsOverFullScreen = over
+            controller.hidesFromScreenSharing = hidden
+        }
+        dailyNoteController?.showsOverFullScreen = over
+        dailyNoteController?.hidesFromScreenSharing = hidden
     }
 
     func restoreDailyNoteIfNeeded() {

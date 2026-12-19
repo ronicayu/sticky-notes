@@ -94,6 +94,7 @@ import XCTest
             ("Green", "4", .command), ("Blue", "5", .command), ("Purple", "6", .command),
             ("Gray", "7", .command),
             ("Float on Top", "f", [.command, .option]),
+            ("Translucent", "t", [.command, .option]),
             ("Collapse", "m", .command),
             ("Archive", "w", .command),
             ("Next Note", "`", .command),
@@ -231,8 +232,25 @@ import XCTest
         try perform("Float on Top")
         XCTAssertEqual(controller.floatLevel, .floating)
         XCTAssertEqual(try XCTUnwrap(controller.window).level, .floating)
-        XCTAssertTrue(controller.flushPendingSave())
-        XCTAssertEqual(try XCTUnwrap(store.loadNote(id: controller.noteId)).floatLevel, .floating)
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.level, .floating)
+    }
+
+    func testTranslucentTogglesTheNoteAndChecksItsMenuItem() throws {
+        let controller = openNote()
+        keyNote = controller
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .off)
+
+        try perform("Translucent")
+        XCTAssertTrue(controller.isTranslucent)
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.translucent, true)
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .on)
+
+        try perform("Translucent")
+        XCTAssertFalse(controller.isTranslucent)
+        menu.update()
+        XCTAssertEqual(try item("Translucent").state, .off)
     }
 
     func testFindShowsTheFindBarOverTheBody() throws {
