@@ -12,6 +12,7 @@ import KeyboardShortcuts
     private let capture: CaptureCoordinator
     private let storage: StorageCoordinator
     private let undo: UndoCenter
+    private let updates: UpdateService
     /// Holds the Note menu's actions: its items do not retain their target.
     private let noteMenu: NoteMenu
 
@@ -29,7 +30,8 @@ import KeyboardShortcuts
         desk: DeskController,
         capture: CaptureCoordinator,
         storage: StorageCoordinator,
-        undo: UndoCenter
+        undo: UndoCenter,
+        updates: UpdateService
     ) {
         self.store = store
         self.settings = settings
@@ -37,6 +39,7 @@ import KeyboardShortcuts
         self.capture = capture
         self.storage = storage
         self.undo = undo
+        self.updates = updates
         self.noteMenu = NoteMenu(
             keyNote: { [weak desk] in desk?.focusedController() },
             keyDaily: { [weak desk] in desk?.focusedDailyNote() },
@@ -203,6 +206,9 @@ import KeyboardShortcuts
         menu.addItem(notesItem)
 
         menu.addItem(.separator())
+        if updates.isAvailable {
+            add("Check for Updates…", #selector(UpdateService.checkForUpdates(_:)), target: updates, to: menu)
+        }
         add("Settings…", #selector(StorageCoordinator.openSettings), target: storage, key: ",", to: menu)
         add("Show Storage Folder", #selector(StorageCoordinator.revealStorage), target: storage, to: menu)
         menu.addItem(.separator())

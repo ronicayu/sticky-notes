@@ -37,7 +37,8 @@ import XCTest
             desk: desk,
             capture: CaptureCoordinator(desk: desk, store: store),
             storage: StorageCoordinator(store: store, settings: isolated.settings, desk: desk),
-            undo: undo
+            undo: undo,
+            updates: UpdateService(bundle: Bundle(for: MenuBarControllerTests.self))
         )
         menuBar.install()
     }
@@ -75,6 +76,12 @@ import XCTest
                 }
             }
         }
+    }
+
+    func testABundleWithoutAnUpdateFeedHasNoUpdateItem() throws {
+        let menu = try XCTUnwrap(menuBar.statusMenu)
+
+        XCTAssertNil(allItems(in: menu).first { $0.title == "Check for Updates…" })
     }
 
     func testTheMainMenuHasANoteMenuThatActsOnTheKeyNote() throws {

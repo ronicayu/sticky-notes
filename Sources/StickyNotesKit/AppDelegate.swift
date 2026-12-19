@@ -27,6 +27,7 @@ import AppKit
     let desk: DeskController
     let capture: CaptureCoordinator
     let storage: StorageCoordinator
+    let updates: UpdateService
     let menuBar: MenuBarController
     private var sleepObserver: NSObjectProtocol?
 
@@ -41,8 +42,10 @@ import AppKit
         desk = DeskController(store: store, settings: settings, clock: clock, undo: undo, recovery: recovery)
         capture = CaptureCoordinator(desk: desk, store: store)
         storage = StorageCoordinator(store: store, settings: settings, desk: desk, undo: undo)
+        updates = UpdateService()
         menuBar = MenuBarController(
-            store: store, settings: settings, desk: desk, capture: capture, storage: storage, undo: undo
+            store: store, settings: settings, desk: desk, capture: capture, storage: storage, undo: undo,
+            updates: updates
         )
         super.init()
         desk.menuBarIconFrame = { [weak menuBar] in menuBar?.iconFrame }
