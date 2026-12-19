@@ -75,14 +75,17 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// task list shows its remaining count there. Every path that changes the
     /// title or the body routes through here so the two can't drift apart.
     private func refreshCollapsedTitle() {
-        let name = note.title.isEmpty ? "Untitled" : note.title
+        // Most notes start in the body and have no title: the bar shows the first
+        // line then, as the quick switcher does.
+        let shown = NoteSearch.summary(of: note)
+        let name = shown.isEmpty ? "Untitled" : shown
         guard let progress = MarkdownEditing.checkboxProgress(in: note.content) else {
-            titleLabel.text = note.title
+            titleLabel.text = shown
             titleLabel.spokenTitle = name
             return
         }
         let count = "\(progress.done)/\(progress.total)"
-        titleLabel.text = note.title.isEmpty ? count : "\(note.title)   \(count)"
+        titleLabel.text = shown.isEmpty ? count : "\(shown)   \(count)"
         titleLabel.spokenTitle = "\(name), \(progress.done) of \(progress.total) tasks done"
     }
 

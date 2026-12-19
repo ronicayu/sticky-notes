@@ -160,12 +160,40 @@ import XCTest
         XCTAssertTrue(bar.isHidden, "an expanded note should not expose the collapsed bar")
     }
 
-    func testTheCollapsedBarSaysUntitledAndTaskProgressInWords() throws {
-        let controller = try open("", content: "- [x] a\n- [ ] b")
+    func testTheCollapsedBarSaysTaskProgressInWords() throws {
+        let controller = try open("Plan", content: "- [x] a\n- [ ] b")
         controller.toggleCollapse()
         let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
 
-        XCTAssertEqual(bar.accessibilityLabel(), "Untitled, 1 of 2 tasks done, collapsed note, press to expand")
+        XCTAssertEqual(bar.accessibilityLabel(), "Plan, 1 of 2 tasks done, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarOfAnUntitledNoteShowsItsFirstLine() throws {
+        let controller = try open("", content: "\n  buy milk\nand eggs")
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "buy milk, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarOfAnEmptyUntitledNoteSaysUntitled() throws {
+        let controller = try open("", content: "")
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "Untitled, collapsed note, press to expand")
+    }
+
+    func testTheCollapsedBarFollowsTheBodyWhileTheNoteHasNoTitle() throws {
+        let controller = try open("", content: "first")
+        controller.toggleCollapse()
+        controller.toggleCollapse()
+        controller.textView.string = "second line"
+        controller.editor.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.textView))
+        controller.toggleCollapse()
+        let bar = try XCTUnwrap(all(CenteredTitleLabel.self, in: controller).first)
+
+        XCTAssertEqual(bar.accessibilityLabel(), "second line, collapsed note, press to expand")
     }
 
     func testTheDailyNoteTitleIsPlainText() {

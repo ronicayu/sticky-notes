@@ -793,6 +793,19 @@ import XCTest
         XCTAssertFalse(undo.hasPendingOffer)
     }
 
+    func testTheUndoOfAnEmptyNoteSweepPutsTheCaretInTheBody() throws {
+        let id = desk.makeNote()
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        defer { undo.dismiss() }
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: controller.window))
+        waitForDeferredWork()
+
+        undo.undoLastAction(nil)
+
+        let back = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertTrue(back.window?.firstResponder === back.textView)
+    }
+
     func testPressingTheNewNoteChordAgainDiscardsWithoutAToast() throws {
         let id = desk.makeNote()
         let controller = try XCTUnwrap(desk.windowControllers[id])

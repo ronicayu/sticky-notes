@@ -226,7 +226,7 @@ import AppKit
                 // The note's place is still in the layout, so it returns there.
                 self?.showAllIfHidden()
                 self?.presentWindow(for: emptyNote, animateIn: true)
-                self?.windowControllers[emptyNote.id]?.focusTitle()
+                self?.windowControllers[emptyNote.id]?.focusBodyEnd()
             }
         }
         controller.onTextKept = { [weak self] place in
