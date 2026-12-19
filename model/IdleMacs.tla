@@ -8,7 +8,8 @@
 \* Owner's rule: a Mac where the person has not edited a note never writes its file
 \* (NoWriteWithoutLocalEdit). Writing includes the merge and the removal of the
 \* conflict versions, which iCloud also uploads. ALLOW_OLD_IDLE_WRITES = TRUE brings
-\* back the code before that rule: an idle Mac resolves like a Mac that was typed on.
+\* back the code before that rule: an idle Mac resolves like a Mac that was typed on, and
+\* its window writes the text it took in when it loses the key (BlurB).
 \*
 \* This module is separate from NoteDocument.tla on purpose: a second app instance in
 \* that model would multiply every config's state space. It reuses the text operators
@@ -27,7 +28,8 @@ CONSTANTS
   ALLOW_SELF_CONFLICT,     \* iCloud keeps an older save of A as a conflict version (hypothesis H1)
   ALLOW_DUPLICATE,         \* iCloud makes a numbered duplicate holding an older save of A
   MAX_FAULTS,              \* how often iCloud keeps an older save or a numbered duplicate
-  MAX_CONFLICTS            \* how many uploads from a stale revision iCloud turns into a conflict version
+  MAX_CONFLICTS,           \* how many uploads from a stale revision iCloud turns into a conflict version
+  MAX_RELAUNCHES           \* how often the app restarts on a Mac
 
 Macs == {"A", "B"}
 NoVer == [has |-> FALSE, txt |-> <<>>, kind |-> "none"]
@@ -40,20 +42,22 @@ VARIABLES
   cv,        \* the one other version iCloud keeps (conflict version or numbered duplicate)
   seen,      \* [Macs -> BOOLEAN]  the Mac has heard of cv
   lin, linNew,  \* WriteLineage per Mac: bodies it wrote, and the newest
-  edited,    \* [Macs -> BOOLEAN]  the person edited the note on that Mac
+  edited,    \* [Macs -> BOOLEAN]  the person has edited the note on that Mac (it stays true: not a session flag)
+  pend,      \* [Macs -> BOOLEAN]  the Mac's window took in an outside change while the caret was in the note
   resolved,  \* [Macs -> BOOLEAN]  the Mac's write also marks the seen version resolved and removes it
   idleWrite, \* some Mac wrote the file with no local edit
-  typed, used, faults, nconf
+  typed, used, faults, nconf, nrel
 
-vars == <<file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+vars == <<nrel, pend, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 Init ==
+  /\ pend = [m \in Macs |-> FALSE]
   /\ file = [m \in Macs |-> <<>>] /\ rev = [m \in Macs |-> 0] /\ dirty = [m \in Macs |-> FALSE]
   /\ cloud = <<>> /\ crev = 0 /\ cv = NoVer /\ seen = [m \in Macs |-> FALSE]
   /\ lin = [m \in Macs |-> IF m = "A" THEN {<<>>} ELSE {}]
   /\ linNew = [m \in Macs |-> <<>>]
   /\ edited = [m \in Macs |-> m = "A"] /\ resolved = [m \in Macs |-> FALSE]
-  /\ idleWrite = FALSE /\ typed = {} /\ used = {} /\ faults = 0 /\ nconf = 0
+  /\ idleWrite = FALSE /\ typed = {} /\ used = {} /\ faults = 0 /\ nconf = 0 /\ nrel = 0
 
 \* A write by Mac m: the file changes, the lineage records it, the upload is pending.
 WriteBody(m, b) ==
@@ -77,9 +81,13 @@ View(m) == IF cv.has /\ seen[m] THEN Merged(m, FALSE) ELSE file[m]
 Settled(m) == ~dirty[m] /\ rev[m] = crev
 
 \* The sweep (kind conflict) and the heal (kind duplicate) run at launch, on file events and
-\* on timers: any time the Mac has heard of the version. The owner's rule says an idle Mac
-\* does not write; a Mac with a local edit resolves as before.
-MayResolve(m) == edited[m] \/ ALLOW_OLD_IDLE_WRITES
+\* on timers: any time the Mac has heard of the version. A Mac merges on disk only with
+\* authority, which comes from its persisted write lineage: it wrote the file's current
+\* content, or the version is its own earlier save. A Mac with an empty lineage (B, where
+\* nobody typed) never has it, and a Mac that another Mac wrote after loses it. It is no
+\* session flag, so a relaunch (Relaunch) changes nothing about it.
+Authority(m) == lin[m] # {} /\ (file[m] = linNew[m] \/ cv.txt \in lin[m])
+MayResolve(m) == Authority(m) \/ ALLOW_OLD_IDLE_WRITES
 
 Resolve(m, kindIsDup) ==
   /\ cv.has /\ seen[m] /\ (cv.kind = "dup") = kindIsDup /\ Settled(m) /\ MayResolve(m)
@@ -89,10 +97,10 @@ Resolve(m, kindIsDup) ==
          THEN \* nothing to write; removing the version is still a change iCloud uploads
               /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
               /\ idleWrite' = (idleWrite \/ ~edited[m])
-              /\ UNCHANGED <<file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, typed, used, faults, nconf>>
+              /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, typed, used, faults, nconf>>
          ELSE /\ WriteBody(m, r)
               /\ resolved' = [resolved EXCEPT ![m] = TRUE]
-              /\ UNCHANGED <<rev, cloud, crev, cv, seen, edited, typed, used, faults, nconf>>
+              /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, edited, typed, used, faults, nconf>>
 
 Sweep(m) == Resolve(m, FALSE)
 Heal(m)  == Resolve(m, TRUE)
@@ -109,7 +117,7 @@ TypeA ==
      \/ /\ "r" \notin used /\ file["A"] # <<>> /\ file["A"][1] = "a"
         /\ WriteBody("A", <<"r">> \o TailOf(file["A"], <<"a">>))
         /\ typed' = (typed \ {"a"}) \cup {"r"} /\ used' = used \cup {"r"}
-  /\ UNCHANGED <<rev, cloud, crev, cv, seen, edited, resolved, faults, nconf>>
+  /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, edited, resolved, faults, nconf>>
 
 TypeB ==
   /\ ALLOW_B_TYPES /\ "y" \notin used
@@ -121,7 +129,25 @@ TypeB ==
         /\ resolved' = [resolved EXCEPT !["B"] = versionsIn]
   /\ idleWrite' = idleWrite
   /\ typed' = typed \cup {"y"} /\ used' = used \cup {"y"}
-  /\ UNCHANGED <<rev, cloud, crev, cv, seen, faults, nconf>>
+  /\ UNCHANGED <<pend, nrel, rev, cloud, crev, cv, seen, faults, nconf>>
+
+\* B's window has the caret in the note when the outside change arrives and takes it in when
+\* it loses the key (NoteDocument.blur). Before the rule that persisted the buffer; now
+\* only a buffer that differs from what is on disk is persisted, and this one does not.
+BlurB ==
+  /\ pend["B"]
+  /\ pend' = [pend EXCEPT !["B"] = FALSE]
+  /\ IF ALLOW_OLD_IDLE_WRITES
+       THEN /\ WriteBody("B", file["B"])
+            /\ UNCHANGED <<nrel, rev, cloud, crev, cv, seen, edited, resolved, typed, used, faults, nconf>>
+       ELSE UNCHANGED <<nrel, file, rev, dirty, cloud, crev, cv, seen, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+
+\* The app restarts on Mac m: what it had noticed (a version, an outside change in a window)
+\* is gone, the lineage and the files stay.
+Relaunch(m) ==
+  /\ nrel < MAX_RELAUNCHES /\ nrel' = nrel + 1
+  /\ seen' = [seen EXCEPT ![m] = FALSE] /\ pend' = [pend EXCEPT ![m] = FALSE]
+  /\ UNCHANGED <<file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 \* iCloud ------------------------------------------------------------------------------
 Upload(m) ==
@@ -130,9 +156,9 @@ Upload(m) ==
        THEN /\ cloud' = file[m] /\ crev' = crev + 1
             /\ rev' = [rev EXCEPT ![m] = crev + 1] /\ dirty' = [dirty EXCEPT ![m] = FALSE]
             /\ IF resolved[m] THEN /\ cv' = NoVer /\ seen' = [x \in Macs |-> FALSE]
-                              ELSE UNCHANGED <<cv, seen>>
+                              ELSE UNCHANGED <<pend, nrel, cv, seen>>
             /\ resolved' = [resolved EXCEPT ![m] = FALSE]
-            /\ UNCHANGED <<file, lin, linNew, edited, idleWrite, typed, used, faults, nconf>>
+            /\ UNCHANGED <<pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults, nconf>>
        ELSE \* both Macs wrote from different revisions: iCloud keeps one as the file, the other
             \* as a conflict version (one version at a time: the upload waits while one exists)
             /\ ~cv.has /\ nconf < MAX_CONFLICTS /\ nconf' = nconf + 1
@@ -142,7 +168,7 @@ Upload(m) ==
                  /\ rev' = [rev EXCEPT ![m] = IF localWins THEN crev + 1 ELSE rev[m]]
             /\ crev' = crev + 1 /\ dirty' = [dirty EXCEPT ![m] = FALSE]
             /\ seen' = [x \in Macs |-> FALSE] /\ resolved' = [resolved EXCEPT ![m] = FALSE]
-            /\ UNCHANGED <<file, lin, linNew, edited, idleWrite, typed, used, faults>>
+            /\ UNCHANGED <<pend, nrel, file, lin, linNew, edited, idleWrite, typed, used, faults>>
 
 \* WriteLineage.adopted: taking over text that lacks lines of the old text ends the lineage
 \* (an earlier own save may then hold the only copy of those lines).
@@ -150,11 +176,12 @@ Download(m) ==
   /\ ~dirty[m] /\ rev[m] < crev
   /\ file' = [file EXCEPT ![m] = cloud] /\ rev' = [rev EXCEPT ![m] = crev]
   /\ lin' = IF Covered(file[m], cloud) THEN lin ELSE [lin EXCEPT ![m] = {}]
-  /\ UNCHANGED <<dirty, cloud, crev, cv, seen, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+  /\ pend' = [pend EXCEPT ![m] = TRUE]
+  /\ UNCHANGED <<nrel, dirty, cloud, crev, cv, seen, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 SeeVersion(m) ==
   /\ cv.has /\ ~seen[m] /\ seen' = [seen EXCEPT ![m] = TRUE]
-  /\ UNCHANGED <<file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
+  /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, cv, lin, linNew, edited, resolved, idleWrite, typed, used, faults, nconf>>
 
 \* H1: iCloud keeps an older save of A (the other kind: a numbered duplicate).
 OlderOwnSave(kind) ==
@@ -163,14 +190,14 @@ OlderOwnSave(kind) ==
        /\ e # <<>> /\ e # cloud /\ e # linNew["A"]
        /\ cv' = [has |-> TRUE, kind |-> kind, txt |-> e]
   /\ faults' = faults + 1 /\ seen' = [x \in Macs |-> FALSE]
-  /\ UNCHANGED <<file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, idleWrite, typed, used, nconf>>
+  /\ UNCHANGED <<pend, nrel, file, rev, dirty, cloud, crev, lin, linNew, edited, resolved, idleWrite, typed, used, nconf>>
 
 SelfConflict == ALLOW_SELF_CONFLICT /\ OlderOwnSave("conflict")
 Duplicate    == ALLOW_DUPLICATE /\ OlderOwnSave("dup")
 
 Next ==
-  \/ TypeA \/ TypeB \/ SelfConflict \/ Duplicate
-  \/ \E m \in Macs : Upload(m) \/ Download(m) \/ SeeVersion(m) \/ Sweep(m) \/ Heal(m)
+  \/ TypeA \/ TypeB \/ BlurB \/ SelfConflict \/ Duplicate
+  \/ \E m \in Macs : Relaunch(m) \/ Upload(m) \/ Download(m) \/ SeeVersion(m) \/ Sweep(m) \/ Heal(m)
 
 Spec == Init /\ [][Next]_vars
 Fairness == \A m \in Macs : WF_vars(Upload(m)) /\ WF_vars(Download(m)) /\ WF_vars(SeeVersion(m))
