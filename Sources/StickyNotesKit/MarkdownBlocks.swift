@@ -91,19 +91,27 @@ struct MarkdownBlocks {
     let lines: [Line]
     let length: Int
     private let unitByRoot: [Int: IndentUnit]
+    /// True when some line is read in a way a CommonMark parser may read otherwise: a fence
+    /// inside a list item, or an item indented four columns with no list open. Such text is
+    /// styled whole, so that a part of it is never read without what it depends on.
+    let hasAmbiguousBlocks: Bool
 
     // MARK: - Reading
 
-    init(_ text: String, allowsFrontmatter: Bool = true) {
-        self.init(text as NSString, allowsFrontmatter: allowsFrontmatter)
+    init(_ text: String, allowsFrontmatter: Bool = true, strictNesting: Bool = true) {
+        self.init(text as NSString, allowsFrontmatter: allowsFrontmatter, strictNesting: strictNesting)
     }
 
-    init(_ text: NSString, allowsFrontmatter: Bool = true) {
+    /// `strictNesting` false reads a number that does not start at 1, in the middle of an item's
+    /// text, as a nested item. Only the key code that is about to renumber such an item asks for it.
+    init(_ text: NSString, allowsFrontmatter: Bool = true, strictNesting: Bool = true) {
         var scanner = Scanner(text: text, allowsFrontmatter: allowsFrontmatter)
+        scanner.strictNesting = strictNesting
         scanner.run()
         lines = scanner.lines
         length = text.length
         unitByRoot = scanner.unitByRoot
+        hasAmbiguousBlocks = scanner.hasAmbiguousBlocks
     }
 
     /// The index of the line that holds `location`. A location at the very end of the
@@ -252,6 +260,9 @@ private struct Scanner {
     var characters: [unichar]
     var lines: [MarkdownBlocks.Line] = []
     var unitByRoot: [Int: MarkdownBlocks.IndentUnit] = [:]
+    var hasAmbiguousBlocks = false
+    var strictNesting = true
+    private var sawCarriageReturn = false
 
     private struct Item {
         var columns: Int
@@ -269,6 +280,7 @@ private struct Scanner {
     private var lastSibling: [Int: Sibling] = [:]
     private var fence: (character: unichar, length: Int, owner: Int?)?
     private var tableOpen = false
+    private var delimiterPending = false
 
     private static let space: unichar = 0x20
     private static let tab: unichar = 0x09
@@ -290,7 +302,7 @@ private struct Scanner {
         var terminator: Int
     }
 
-    private func spans() -> [Span] {
+    private mutating func spans() -> [Span] {
         var result: [Span] = []
         var start = 0
         var index = 0
@@ -300,6 +312,7 @@ private struct Scanner {
                 result.append(Span(start: start, end: index, terminator: 1))
                 start = index + 1
             } else if unit == Self.carriageReturn {
+                sawCarriageReturn = true
                 let crlf = index + 1 < characters.count && characters[index + 1] == Self.newline
                 result.append(Span(start: start, end: index, terminator: crlf ? 2 : 1))
                 if crlf { index += 1 }
@@ -357,7 +370,7 @@ private struct Scanner {
                 continue
             }
             if index == 0 { line.startsChunk = true }
-            if let open = fence {
+            if let open = fence, !fenceEnds(at: span, open: open) {
                 classifyInsideFence(&line, span: span, index: index, open: open)
                 lines.append(line)
                 previousBlank = false
@@ -406,6 +419,17 @@ private struct Scanner {
 
     // MARK: Fences
 
+    /// A fence inside a list item ends where the item does, as CommonMark closes it: at a line
+    /// that is not indented past the item's marker.
+    private mutating func fenceEnds(at span: Span, open: (character: unichar, length: Int, owner: Int?)) -> Bool {
+        guard let owner = open.owner, !isBlank(span) else { return false }
+        let start = skipWhitespace(span.start, span.end)
+        guard let item = stack.last(where: { $0.line == owner }) else { return false }
+        if columns(from: span.start, to: start) > item.columns { return false }
+        fence = nil
+        return true
+    }
+
     private mutating func classifyInsideFence(
         _ line: inout MarkdownBlocks.Line, span: Span, index: Int,
         open: (character: unichar, length: Int, owner: Int?)
@@ -449,17 +473,28 @@ private struct Scanner {
         let indentColumns = columns(from: span.start, to: start)
         line.indent = NSRange(location: span.start, length: start - span.start)
         line.contentStart = start
-        let inList = !stack.isEmpty
+        // Only a line that would belong to an open item reads as inside a list.
+        let inList = stack.contains { $0.columns < indentColumns }
         let previousIsParagraph = previous?.kind == .paragraph && previous?.parent == nil && !afterBlank
         // CommonMark reads a line indented by four columns with no list open as code, even if it
         // starts with a marker. People who indent a list item mean a list item, so a marker wins.
         let blockIndentOK = indentColumns < 4 || (inList && indentColumns > 0)
 
+        if delimiterPending {
+            delimiterPending = false
+            if isDelimiterRow(span) {
+                line.kind = .tableRow
+                tableOpen = true
+                attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
+                return
+            }
+        }
         if blockIndentOK, let opening = fenceOpening(span: span, from: start) {
             line.kind = .fence
             line.marker = NSRange(location: start, length: opening.length)
             attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
             fence = (opening.character, opening.length, line.parent)
+            if line.parent != nil { hasAmbiguousBlocks = true }
             tableOpen = false
             return
         }
@@ -477,7 +512,15 @@ private struct Scanner {
             tableOpen = false
             return
         }
-        if let item = listMarker(span: span, from: start, indentColumns: indentColumns, previousIsParagraph: previousIsParagraph) {
+        let previousIsText = !afterBlank && previous.map {
+            $0.kind == .paragraph || ($0.isListItem && $0.contentRange.length > 0)
+        } == true
+        if let item = listMarker(
+            span: span, from: start, indentColumns: indentColumns, previousIsParagraph: previousIsParagraph,
+            startsNestedAfterText: strictNesting && previousIsText
+                && (stack.last(where: { $0.columns <= indentColumns })?.columns ?? indentColumns) < indentColumns
+        ) {
+            if indentColumns >= 4 && stack.isEmpty { hasAmbiguousBlocks = true }
             classifyItem(&line, item: item, span: span, index: index, indentColumns: indentColumns)
             tableOpen = false
             return
@@ -501,6 +544,9 @@ private struct Scanner {
         if blockIndentOK, isTableRow(span: span, index: index, spans: spans, afterBlank: afterBlank) {
             line.kind = .tableRow
             tableOpen = true
+            // The parser reads a table in a text with Windows line breaks differently, in places
+            // far from the table; such a text is styled whole.
+            if sawCarriageReturn { hasAmbiguousBlocks = true }
             attach(&line, columns: indentColumns, afterBlank: afterBlank, previous: previous)
             return
         }
@@ -542,25 +588,30 @@ private struct Scanner {
         return true
     }
 
-    private func isTableRow(span: Span, index: Int, spans: [Span], afterBlank: Bool) -> Bool {
+    private mutating func isTableRow(span: Span, index: Int, spans: [Span], afterBlank: Bool) -> Bool {
         var hasPipe = false
         for position in span.start..<span.end where characters[position] == 0x7C { hasPipe = true; break }
         guard hasPipe else { return false }
         if tableOpen && !afterBlank { return true }
-        guard index + 1 < spans.count else { return false }
-        return isDelimiterRow(spans[index + 1])
+        guard index + 1 < spans.count, isDelimiterRow(spans[index + 1]) else { return false }
+        delimiterPending = true
+        return true
     }
 
+    /// A row of dashes, colons and pipes with at least one pipe: a lone `-` or `---` is a list
+    /// item or a rule, never the line under a table header.
     private func isDelimiterRow(_ span: Span) -> Bool {
         var sawDash = false
+        var sawPipe = false
         for position in span.start..<span.end {
             switch characters[position] {
             case 0x2D: sawDash = true
-            case 0x7C, 0x3A, Self.space, Self.tab: continue
+            case 0x7C: sawPipe = true
+            case 0x3A, Self.space, Self.tab: continue
             default: return false
             }
         }
-        return sawDash
+        return sawDash && sawPipe
     }
 
     // MARK: Items
@@ -575,7 +626,9 @@ private struct Scanner {
         var character: unichar
     }
 
-    private func listMarker(span: Span, from start: Int, indentColumns: Int, previousIsParagraph: Bool) -> Marker? {
+    private func listMarker(
+        span: Span, from start: Int, indentColumns: Int, previousIsParagraph: Bool, startsNestedAfterText: Bool
+    ) -> Marker? {
         guard start < span.end else { return nil }
         let first = characters[start]
         var markerEnd = start
@@ -607,6 +660,11 @@ private struct Scanner {
             if indentColumns >= 4 { return nil }
             // A list can interrupt a paragraph only when it is not empty and, if ordered, starts at 1.
             if empty { return nil }
+            if kind == .ordered && number != 1 { return nil }
+        }
+        if startsNestedAfterText {
+            // The same rule inside an item: a new numbered list in the middle of its text must
+            // start at 1, so "1986. That year" is text.
             if kind == .ordered && number != 1 { return nil }
         }
         var marker = Marker(

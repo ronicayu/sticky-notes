@@ -186,6 +186,32 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(MarkdownBlocks("- a\n- b").indentUnit(forLine: 1), .tab)
     }
 
+    func testAFenceInAnItemEndsWhereTheItemEnds() {
+        let blocks = MarkdownBlocks("- a\n  ```\n  code\n- b\n\n- c")
+        XCTAssertEqual(blocks.lines.map(\.kind), [.bullet, .fence, .code, .bullet, .blank, .bullet])
+        XCTAssertTrue(blocks.hasAmbiguousBlocks)
+        XCTAssertFalse(MarkdownBlocks("```\ncode\n```\n- b").hasAmbiguousBlocks)
+    }
+
+    func testATableHeaderNeedsADelimiterRowWithAPipe() {
+        XCTAssertEqual(MarkdownBlocks("a | b\n- c").lines.map(\.kind), [.paragraph, .bullet])
+        XCTAssertNotEqual(MarkdownBlocks("a | b\n---\nc").lines[0].kind, .tableRow)
+        XCTAssertEqual(MarkdownBlocks("a | b\n---|---\nc | d").lines.map(\.kind), [.tableRow, .tableRow, .tableRow])
+        XCTAssertEqual(MarkdownBlocks("a | b\n- | -\nc | d").lines.map(\.kind), [.tableRow, .tableRow, .tableRow])
+    }
+
+    func testANumberThatDoesNotStartAtOneIsTextInsideAnItemsParagraph() {
+        let year = MarkdownBlocks("- born in\n  1986. That year")
+        XCTAssertEqual(year.lines.map(\.kind), [.bullet, .paragraph])
+        XCTAssertEqual(year.lines[1].parent, 0)
+
+        XCTAssertEqual(MarkdownBlocks("1. a\n   1. b").lines.map(\.kind), [.ordered, .ordered])
+        XCTAssertEqual(MarkdownBlocks("1. a\n2. b").lines.map(\.kind), [.ordered, .ordered])
+        XCTAssertEqual(MarkdownBlocks("- a\n\n  2. b").lines.map(\.kind), [.bullet, .blank, .ordered])
+        XCTAssertEqual(MarkdownBlocks("- a\n  - ").lines.map(\.kind), [.bullet, .bullet])
+        XCTAssertEqual(MarkdownBlocks("1. a\n   2. b", strictNesting: false).lines.map(\.kind), [.ordered, .ordered])
+    }
+
     // MARK: - Subtrees and runs
 
     func testTheLastLineOfAnItemTakesInItsChildrenAndContinuations() {

@@ -40,15 +40,19 @@ import XCTest
     private static let contextBlocks = [
         "```\nfenced **text**\n\nacross a gap\n```", "~~~\ntilde\n~~~", "<!-- comment\n\nstill comment -->",
         "<pre>\nraw\n\nraw</pre>", "---\ntitle: **x**\ntags:\n  - a\n# not a heading\n---", "- item\n\n    continued **here**", "    indented code", "  - nested later",
-        "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>"
+        "- parent\n\n  second paragraph with *emphasis*", "line\u{2028}separated", "<div>html</div>",
+        "- a\n  ```\n  code **x**\n  ```\n- b", "- a\n  ```\n  - not an item\n\n  still code\n- b", "1. a\n   ```\n   x\n   ```\n2. b",
+        "      - deep **x**\n\n    text *y*", "a | b\n- c", "a | b\n---|---\nc | d\n- e", "a | b\n- | -\nc", "- a\n  1986. That year"
     ]
 
     private static let pieces = [
         "\n\n", "\n", " ", "**", "*", "`", "[[", "]]", "](", "[", "]", "# ", "## ", "- ", "- [ ] ", "- [x] ", "1. ", "> ",
-        "\n\t", "\n  ", "\n    ", "\r\n", "- a\n  - b", "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
+        "\n\t", "\n  ", "\n    ", "    ", "  ", "|", " | ", "-|-", "2. ", "\n  - ", "\r\n", "- a\n  - b", "x", "word", "🎉", "é", "你", "好吗", "，", "。", "＊", "粗体", "\t", "~~", "https://a.example.com", "(u)", "\n\n\n", "***", "_"
     ]
 
-    private static let rareEditPieces = ["```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}"]
+    private static let rareEditPieces = [
+        "```", "~~~", "    ", "<!--", "<pre>", "\n\n    ", "\n\n  ", "\u{2028}", "  ```\n", "\n  ```", "a | b\n", "---|---\n"
+    ]
 
     private func makeNote(_ random: inout Random) -> String {
         let count = 3 + random.below(12)
@@ -69,7 +73,13 @@ import XCTest
         func boundary(_ raw: Int) -> Int {
             raw >= ns.length ? ns.length : ns.rangeOfComposedCharacterSequence(at: raw).location
         }
-        let location = boundary(random.below(ns.length + 1))
+        var location = boundary(random.below(ns.length + 1))
+        // Edits at the start of a line change what kind of line it is, which is where the
+        // block model and the Markdown parser could part ways.
+        if random.chance(30) {
+            let line = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+            location = line.location
+        }
         var end = location
         if random.chance(40) {
             for _ in 0..<(1 + random.below(6)) where end < ns.length {
@@ -132,49 +142,82 @@ import XCTest
         return storage
     }
 
+    /// 200 notes in the suite; `STICKY_EQUIV_NOTES` raises it for a long local run.
+    private static let randomNotes = Int(ProcessInfo.processInfo.environment["STICKY_EQUIV_NOTES"] ?? "") ?? 200
+
     // MARK: - The property
+
+    /// The first difference between restyling in pieces and restyling whole over the twelve
+    /// edits of one generated note, or nil.
+    private func difference(inNote noteIndex: Int, restyler: MarkdownRestyler, edits: inout Int) -> String? {
+        let seed = UInt64(0x5EED_0000 + noteIndex)
+        var random = Random(state: seed)
+        let initial = makeNote(&random)
+        let storage = NSTextStorage(string: initial)
+        restyler.restyleAll(storage)
+        var history: [String] = []
+
+        for step in 0..<12 {
+            let edit = makeEdit(in: storage.string, &random)
+            storage.replaceCharacters(in: edit.range, with: edit.replacement)
+            let newLength = (edit.replacement as NSString).length
+            restyler.restyle(
+                storage,
+                edited: NSRange(location: edit.range.location, length: newLength),
+                changeInLength: newLength - edit.range.length
+            )
+            edits += 1
+            history.append("replace \(edit.range) with \(edit.replacement.debugDescription)")
+
+            let selection = NSRange(
+                location: random.below(storage.length + 1), length: random.chance(20) ? random.below(6) : 0)
+            let clamped = NSIntersectionRange(selection, NSRange(location: 0, length: storage.length))
+            let place = clamped.length == 0 && selection.length > 0 ? NSRange(location: selection.location, length: 0) : clamped
+            MarkdownStyler.updateMarkerVisibility(in: storage, selection: place)
+            let expected = fullyStyled(storage.string, selection: place)
+            if let difference = firstDifference(storage, expected) {
+                return "note \(noteIndex) (seed \(seed)) step \(step): \(difference)\n"
+                    + "started as: \(initial.debugDescription)\n"
+                    + "history: \(history.joined(separator: "\n         "))"
+            }
+        }
+        return nil
+    }
 
     func testIncrementalRestylingEqualsFullRestylingOverRandomEdits() {
         let restyler = MarkdownRestyler()
         var edits = 0
-        for noteIndex in 0..<200 {
-            let seed = UInt64(0x5EED_0000 + noteIndex)
-            var random = Random(state: seed)
-            let initial = makeNote(&random)
-            let storage = NSTextStorage(string: initial)
-            restyler.restyleAll(storage)
-            var history: [String] = []
-
-            for step in 0..<12 {
-                let edit = makeEdit(in: storage.string, &random)
-                storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                let newLength = (edit.replacement as NSString).length
-                restyler.restyle(
-                    storage,
-                    edited: NSRange(location: edit.range.location, length: newLength),
-                    changeInLength: newLength - edit.range.length
-                )
-                edits += 1
-                history.append("replace \(edit.range) with \(edit.replacement.debugDescription)")
-
-                let selection = NSRange(
-                    location: random.below(storage.length + 1), length: random.chance(20) ? random.below(6) : 0)
-                let clamped = NSIntersectionRange(selection, NSRange(location: 0, length: storage.length))
-                let place = clamped.length == 0 && selection.length > 0 ? NSRange(location: selection.location, length: 0) : clamped
-                MarkdownStyler.updateMarkerVisibility(in: storage, selection: place)
-                let expected = fullyStyled(storage.string, selection: place)
-                if let difference = firstDifference(storage, expected) {
-                    XCTFail("note \(noteIndex) (seed \(seed)) step \(step): \(difference)\n"
-                            + "started as: \(initial.debugDescription)\n"
-                            + "history: \(history.joined(separator: "\n         "))")
-                    return
-                }
+        let collecting = ProcessInfo.processInfo.environment["STICKY_EQUIV_COLLECT"] == "1"
+        var failing: [Int] = []
+        for noteIndex in 0..<Self.randomNotes {
+            if let message = difference(inNote: noteIndex, restyler: restyler, edits: &edits) {
+                if collecting { failing.append(noteIndex); continue }
+                XCTFail(message)
+                return
             }
         }
+        if collecting { print("EQUIV failing notes:", failing) }
         XCTAssertGreaterThan(restyler.incrementalCount, edits * 6 / 10,
                              "most edits should take the fast path, or this test proves nothing")
         XCTAssertGreaterThan(restyler.fullCount, 200, "the notes with fences, front matter or html must fall back")
     }
+
+    /// Notes from the long random run that were once styled differently in pieces than whole:
+    /// a fence closed by the end of its list item, an item indented four columns, a table
+    /// header followed by a dash, and a list closed by a line indented four columns. The run
+    /// of the suite is 200 notes, so these are named here.
+    func testNotesThatTheBlockModelAndTheParserOnceReadDifferently() {
+        let restyler = MarkdownRestyler()
+        var edits = 0
+        for noteIndex in Self.formerlyDifferentNotes {
+            if let message = difference(inNote: noteIndex, restyler: restyler, edits: &edits) {
+                XCTFail(message)
+                return
+            }
+        }
+    }
+
+    private static let formerlyDifferentNotes: [Int] = [200, 439, 460, 797, 906, 1324, 1331, 1363, 1522, 1604, 1745, 1806]
 
     // MARK: - What must fall back
 

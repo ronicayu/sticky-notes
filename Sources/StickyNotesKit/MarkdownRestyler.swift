@@ -11,6 +11,9 @@ import AppKit
 /// whenever the edit could change how text elsewhere is read:
 ///
 /// - an HTML block that can run over blank lines is in the text now, or was before the edit;
+/// - a fence inside a list item, or an item indented four columns with no list open, is in
+///   the text now or was: the block model and the Markdown parser may read those differently,
+///   and a part read without its surroundings could differ from the whole;
 /// - a fence or the front matter moved, which changes how the lines far from the edit
 ///   are read;
 /// - the restyler has not seen this storage styled yet.
@@ -37,8 +40,9 @@ import AppKit
     @discardableResult
     func restyleAll(_ storage: NSTextStorage) -> NSRange {
         MarkdownStyler.apply(to: storage)
-        hadSpanningBlocks = Self.hasSpanningBlocks(storage.string as NSString)
-        remember(MarkdownBlocks(storage.string))
+        let blocks = MarkdownBlocks(storage.string)
+        hadSpanningBlocks = Self.hasSpanningBlocks(storage.string as NSString) || blocks.hasAmbiguousBlocks
+        remember(blocks)
         styledWithSource = MarkdownStyler.showsSource
         fullCount += 1
         return NSRange(location: 0, length: storage.length)
@@ -58,6 +62,7 @@ import AppKit
             return restyleAll(storage)
         }
         let blocks = MarkdownBlocks(text)
+        guard !blocks.hasAmbiguousBlocks else { return restyleAll(storage) }
         let slice = styledRange(for: blocks, edited: editedRange, changeInLength: changeInLength, length: text.length)
         guard let slice = slice, slice.length < text.length else { return restyleAll(storage) }
 

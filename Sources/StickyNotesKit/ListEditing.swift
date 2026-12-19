@@ -442,7 +442,7 @@ enum ListEditing {
             var selection = draft.selectionIsFinal
                 ? draft.selection
                 : Self.map(draft.selection, through: draft.replacements)
-            let numbering = Self.renumber(draft, in: MarkdownBlocks(middle))
+            let numbering = Self.renumber(draft, in: MarkdownBlocks(middle as NSString, strictNesting: false))
             var result = middle
             if !numbering.isEmpty {
                 result = Self.apply(numbering, to: middle)
