@@ -489,7 +489,26 @@ final class SlashReplacement: NSObject {
         let restTrimmed = rest.trimmingCharacters(in: .whitespaces)
         let selection = textView.selectedRange()
 
-        if selection.length == 0, selection.location - lineRange.location < prefixLen {
+        let startsInMarker = selection.location - lineRange.location < prefixLen
+
+        if selection.length > 0, startsInMarker {
+            // The selection takes in part of the marker: continuing the list would
+            // leave half a marker behind, so this is a plain Return.
+            return false
+        }
+
+        if restTrimmed.isEmpty {
+            // Empty item — strip the marker so this Enter starts a new line
+            // outside the list, wherever the caret is. Return false so NSTextView
+            // handles the Enter.
+            let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
+            guard textView.shouldChangeText(in: prefixRange, replacementString: "") else { return false }
+            textStorage.replaceCharacters(in: prefixRange, with: "")
+            textView.didChangeText()
+            return false
+        }
+
+        if startsInMarker {
             let insertRange = NSRange(location: lineRange.location, length: 0)
             let insertion = emptyItemAbove + "\n"
             guard textView.shouldChangeText(in: insertRange, replacementString: insertion) else { return false }
@@ -499,23 +518,13 @@ final class SlashReplacement: NSObject {
             return true
         }
 
-        if restTrimmed.isEmpty && selection.length == 0 {
-            // Empty item — strip the marker so this Enter starts a new line
-            // outside the list. Return false so NSTextView handles the Enter.
-            let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
-            guard textView.shouldChangeText(in: prefixRange, replacementString: "") else { return false }
-            textStorage.replaceCharacters(in: prefixRange, with: "")
-            textView.didChangeText()
-            return false
-        } else {
-            // Continue the list. Selected text is replaced, as a plain Return would.
-            let insertion = "\n" + continuation
-            guard textView.shouldChangeText(in: selection, replacementString: insertion) else { return false }
-            textStorage.replaceCharacters(in: selection, with: insertion)
-            textView.didChangeText()
-            textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
-            return true
-        }
+        // Continue the list. Selected text is replaced, as a plain Return would.
+        let insertion = "\n" + continuation
+        guard textView.shouldChangeText(in: selection, replacementString: insertion) else { return false }
+        textStorage.replaceCharacters(in: selection, with: insertion)
+        textView.didChangeText()
+        textView.setSelectedRange(NSRange(location: selection.location + (insertion as NSString).length, length: 0))
+        return true
     }
 
     // MARK: - TodoTextViewDelegate

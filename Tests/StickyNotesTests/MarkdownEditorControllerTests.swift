@@ -132,6 +132,58 @@ import XCTest
         XCTAssertEqual(editor.textView.string, "- one\n")
     }
 
+    /// What the text view does with Return, as AppKit runs it: the editor is asked
+    /// first, and a plain newline follows when it declines.
+    private func returnKey(in editor: MarkdownEditorController, selecting range: NSRange) {
+        editor.textView.setSelectedRange(range)
+        if !pressEnter(in: editor) { editor.textView.insertNewline(nil) }
+    }
+
+    func testReturnWithASelectionThatStartsInTheMarkerIsAPlainReturn() {
+        for (text, range, expected) in [
+            ("- foo", NSRange(location: 1, length: 3), "-\no"),
+            ("- foo", NSRange(location: 0, length: 5), "\n"),
+            ("- foo", NSRange(location: 0, length: 2), "\nfoo"),
+            ("- a\n- b", NSRange(location: 0, length: 7), "\n"),
+            ("1. a\n2. b", NSRange(location: 1, length: 8), "1\n"),
+            ("  - foo", NSRange(location: 0, length: 4), "\nfoo")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor)
+
+            returnKey(in: editor, selecting: range)
+
+            XCTAssertEqual(editor.textView.string, expected, "\(text.debugDescription) selecting \(range)")
+        }
+    }
+
+    func testReturnWithASelectionInsideTheTextStillContinuesTheList() {
+        let editor = makeEditor(options: .note)
+        type("- foo bar", into: editor)
+
+        returnKey(in: editor, selecting: NSRange(location: 2, length: 7))
+
+        XCTAssertEqual(editor.textView.string, "- \n- ")
+    }
+
+    func testReturnOnAnEmptyItemLeavesTheListWhereverTheCaretIs() {
+        for (text, caret, expected) in [
+            ("- ", 0, "\n"),
+            ("- ", 1, "\n"),
+            ("- ", 2, "\n"),
+            ("- [ ] ", 0, "\n"),
+            ("1. ", 1, "\n"),
+            ("- a\n  - ", 4, "- a\n\n")
+        ] {
+            let editor = makeEditor(options: .note)
+            type(text, into: editor, caret: caret)
+
+            if !pressEnter(in: editor) { editor.textView.insertNewline(nil) }
+
+            XCTAssertEqual(editor.textView.string, expected, "caret \(caret) in \(text.debugDescription)")
+        }
+    }
+
     // MARK: - Input method composition
 
     private func compose(_ draft: String, in editor: MarkdownEditorController) {
