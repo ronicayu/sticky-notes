@@ -82,12 +82,18 @@ final class NoteWindow: NSPanel {
         }
     }
 
-    /// Put the window where a float level, the full-screen switch and the
-    /// screen-sharing option say it belongs.
-    func place(level: NoteFloatLevel, overFullScreen: Bool, hiddenFromScreenSharing: Bool) {
-        self.level = NoteWindow.windowLevel(for: level)
-        collectionBehavior = NoteWindow.collectionBehavior(for: level, overFullScreen: overFullScreen)
-        sharingType = hiddenFromScreenSharing ? .none : .readOnly
+    /// What the window was last asked to share as. Reading `sharingType` back is
+    /// no proof of it: a session without a live screen reports `.none` for every
+    /// write.
+    private(set) var requestedSharingType: NSWindow.SharingType = .readOnly
+
+    /// Put the window where a float level and its placement options say it belongs.
+    func place(level: NoteFloatLevel, _ placement: WindowPlacement) {
+        let raised = placement.raisedWhileKey && level == .desktop
+        self.level = NoteWindow.windowLevel(for: raised ? .floating : level)
+        collectionBehavior = NoteWindow.collectionBehavior(for: level, overFullScreen: placement.overFullScreen)
+        requestedSharingType = placement.hiddenFromScreenSharing ? .none : .readOnly
+        sharingType = requestedSharingType
     }
 
     static let translucentAlpha: CGFloat = 0.75
@@ -98,17 +104,11 @@ final class NoteWindow: NSPanel {
         translucent && !engaged && Appearance.allowsFadedNotes ? translucentAlpha : 1
     }
 
-    /// Prototype, off by default, with no switch in the app: `defaults write` the
-    /// key to try it. A panel that does not activate the app lets a note take
-    /// typing without pulling the app you were in to the background. Whether
-    /// IME, Services and the find bar keep working there is not settled, so
-    /// nothing ships with it on.
-    static let nonActivatingDefaultsKey = "nonActivatingNotePanels"
-    static var usesNonActivatingPanel: Bool {
-        UserDefaults.standard.bool(forKey: nonActivatingDefaultsKey)
-    }
-
-    init(contentRect: NSRect, nonActivating: Bool = NoteWindow.usesNonActivatingPanel) {
+    /// A panel that does not activate the app lets a note take typing without
+    /// pulling the app you were in to the background. Whether IME, Services and
+    /// the find bar keep working there is not settled, so it is a prototype that
+    /// `Settings.nonActivatingNotePanels` turns on, and nothing ships with it on.
+    init(contentRect: NSRect, nonActivating: Bool = false) {
         var mask: NSWindow.StyleMask = [.borderless, .resizable]
         if nonActivating { mask.insert(.nonactivatingPanel) }
         super.init(

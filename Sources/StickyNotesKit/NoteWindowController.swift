@@ -93,6 +93,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private let expandButton: NSButton
     private let archiveButton: NSButton
     private let colorButton: NSButton
+    private let pin = PinControl()
     private let pinButton: NSButton
     let titleField: FlushLeftTextField            // editable; visible expanded
     private let titleLabel: CenteredTitleLabel    // read-only; visible collapsed
@@ -201,6 +202,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         placing: ((CGSize) -> CGRect)? = nil,
         clock: AppClock = SystemClock(),
         scheduler: Scheduler = MainScheduler(),
+        nonActivatingPanel: Bool = false,
         onClosed: @escaping (UUID) -> Void
     ) {
         // Every caller hands over a note as just saved or as last read, so
@@ -218,10 +220,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             for: note, in: layoutStore, placing: placing ?? NoteWindowController.placeOnPointerScreen
         )
         if !layout.collapsed { layout.height = max(layout.height, Double(NoteWindowController.minimumExpandedHeight)) }
+        layout.width = max(layout.width, Double(NoteWindow.minimumWidth))
+        let level = layout.level ?? note.floatLevel
         if layout.level == nil {
-            layout.level = note.floatLevel
-            layoutStore.update(note.id) { $0.level = note.floatLevel }
+            layout.level = level
+            layoutStore.update(note.id) { $0.level = level }
         }
+        self.floatLevel = level
         self.geometry = layout
         self.preCollapseHeight = max(CGFloat(layout.height), NoteWindowController.minimumExpandedHeight)
 
@@ -244,7 +249,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             layoutStore.set(layout, for: note.id)
             if !layout.collapsed { self.preCollapseHeight = frame.size.height }
         }
-        let window = NoteWindow(contentRect: frame)
+        let window = NoteWindow(contentRect: frame, nonActivating: nonActivatingPanel)
 
         backgroundView = HoverTrackingView(frame: .zero)
         backgroundView.wantsLayer = true
@@ -269,10 +274,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             symbol: "paintpalette",
             tooltip: "Color"
         )
-        pinButton = NoteWindowController.makeChromeButton(
-            symbol: "pin.fill",
-            tooltip: "Float on top"
-        )
+        pinButton = pin.button
+        pin.button.alphaValue = 0
         labelButton = NoteWindowController.makeChromeButton(
             symbol: "tag",
             tooltip: "Add or edit labels"
@@ -507,8 +510,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         archiveButton.action = #selector(closeNote)
         colorButton.target = self
         colorButton.action = #selector(showColorMenu)
-        pinButton.target = self
-        pinButton.action = #selector(togglePin)
+        pin.onToggleFloat = { [weak self] in self?.togglePin() }
+        pin.onToggleTranslucent = { [weak self] in self.map { $0.setTranslucent(!$0.geometry.translucent) } }
         updatePinButton()
         labelButton.target = self
         labelButton.action = #selector(showLabelMenu)
@@ -863,6 +866,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // MARK: - Color picker
 
     @objc private func showColorMenu() {
+        let menu = makeColorMenu()
+        let p = NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4)
+        menu.popUp(positioning: nil, at: p, in: colorButton)
+    }
+
+    /// The colour palette: the colours and nothing else.
+    func makeColorMenu() -> NSMenu {
         let menu = NSMenu()
         for color in NoteColor.allCases {
             let item = NSMenuItem(
@@ -876,17 +886,16 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             if color == note.color { item.state = .on }
             menu.addItem(item)
         }
-
-        let p = NSPoint(x: colorButton.bounds.minX, y: colorButton.bounds.maxY + 4)
-        menu.popUp(positioning: nil, at: p, in: colorButton)
+        return menu
     }
 
     /// Float or Desk on this Mac. It lives in the device layout; the note file is
     /// not touched.
-    var floatLevel: NoteFloatLevel { geometry.level ?? note.floatLevel }
+    private(set) var floatLevel: NoteFloatLevel
 
     func setFloatLevel(_ level: NoteFloatLevel) {
         guard level != floatLevel else { return }
+        floatLevel = level
         geometry.level = level
         layoutStore.update(note.id) { $0.level = level }
         applyWindowPlacement()
@@ -902,53 +911,21 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         updateAlpha()
     }
 
-    /// Whether a floating note shows over full-screen apps. The desk sets it from
-    /// the menu bar switch.
-    var showsOverFullScreen = true {
-        didSet { if showsOverFullScreen != oldValue { applyWindowPlacement() } }
+    /// The menu bar switches and the key state that go with the level.
+    var placement = WindowPlacement() {
+        didSet { if placement != oldValue { applyWindowPlacement() } }
     }
 
-    /// Whether the window is left out of screen sharing and recordings.
-    var hidesFromScreenSharing = false {
-        didSet { if hidesFromScreenSharing != oldValue { applyWindowPlacement() } }
-    }
-
-    @objc private func togglePin() {
+    private func togglePin() {
         setFloatLevel(floatLevel == .floating ? .desktop : .floating)
     }
 
-    @objc private func toggleTranslucentFromMenu() {
-        setTranslucent(!geometry.translucent)
-    }
-
-    /// Redraw the pin for the current level, and say the level to VoiceOver.
     private func updatePinButton() {
-        let floating = floatLevel == .floating
-        let state = floating ? "Floating above all windows" : "On the desk"
-        let action = floating ? "Click to put it on the desk" : "Click to float it above all windows"
-        let image = NSImage(systemSymbolName: floating ? "pin.fill" : "pin", accessibilityDescription: state)?
-            .withSymbolConfiguration(NoteWindowController.chromeSymbolConfig)
-        image?.isTemplate = true
-        pinButton.image = image
-        pinButton.toolTip = "\(state). \(action) (\u{2325}\u{2318}F)"
-        pinButton.setAccessibilityLabel(state)
-        pinButton.setAccessibilityHelp(action)
-        let menu = NSMenu()
-        let float = menu.addItem(withTitle: "Float on Top", action: #selector(togglePin), keyEquivalent: "")
-        float.target = self
-        float.state = floating ? .on : .off
-        let translucent = menu.addItem(withTitle: "Translucent", action: #selector(toggleTranslucentFromMenu), keyEquivalent: "")
-        translucent.target = self
-        translucent.state = geometry.translucent ? .on : .off
-        pinButton.menu = menu
+        pin.update(level: floatLevel, translucent: geometry.translucent, symbolConfiguration: NoteWindowController.chromeSymbolConfig)
     }
 
-    /// Level, Spaces, full-screen behaviour and screen sharing for the window,
-    /// from the level this note has and the two menu bar switches.
     private func applyWindowPlacement() {
-        (window as? NoteWindow)?.place(
-            level: floatLevel, overFullScreen: showsOverFullScreen, hiddenFromScreenSharing: hidesFromScreenSharing
-        )
+        (window as? NoteWindow)?.place(level: floatLevel, placement)
         updatePinButton()
     }
 
@@ -1066,11 +1043,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        placement.raisedWhileKey = true
         updateAlpha()
         updateChromeVisibility()
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        placement.raisedWhileKey = false
         // A hotkey misfire leaves an untouched empty note on the desk forever.
         // Sweep it up when focus moves on, but only if nothing was ever typed.
         if isAbandonedCapture {

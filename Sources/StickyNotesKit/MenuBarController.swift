@@ -198,8 +198,8 @@ import KeyboardShortcuts
         notesMenu.addItem(showLabelsItem)
 
         notesMenu.addItem(.separator())
-        add("Float All", #selector(DeskController.floatAll), target: desk, to: notesMenu)
-        add("Desk All", #selector(DeskController.deskAll), target: desk, to: notesMenu)
+        add("Float All Notes", #selector(DeskController.floatAll), target: desk, to: notesMenu)
+        add("Put All Notes on Desk", #selector(DeskController.deskAll), target: desk, to: notesMenu)
         overFullScreenItem = add(
             "Show Over Full-Screen Apps", #selector(DeskController.toggleShowOverFullScreen), target: desk, to: notesMenu
         )

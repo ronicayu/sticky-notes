@@ -92,13 +92,6 @@ enum NoteFloatLevel: String, Codable, CaseIterable, Sendable {
     case floating
     /// Behind other apps, visible with the desktop. Classic Stickies.
     case desktop
-
-    var displayName: String {
-        switch self {
-        case .floating: return "Float"
-        case .desktop:  return "Desk"
-        }
-    }
 }
 
 /// What the file's frontmatter holds that the app does not own, and how the

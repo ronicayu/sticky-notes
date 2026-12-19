@@ -60,6 +60,11 @@ import XCTest
         note.content = "body of \(title)"
         note.floatLevel = floatLevel
         store.save(note)
+        if floatLevel == .desktop, let file = try? noteFiles().first(where: { (try? String(contentsOf: $0))?.contains(note.id.uuidString) == true }),
+           let text = try? String(contentsOf: file, encoding: .utf8) {
+            try? text.replacingOccurrences(of: "\ncreated:", with: "\nfloat: desktop\ncreated:")
+                .write(to: file, atomically: true, encoding: .utf8)
+        }
         return note
     }
 
@@ -78,8 +83,7 @@ import XCTest
             (view as? NSButton).map { [$0] } ?? [] + view.subviews.flatMap(buttons(in:))
         }
         let all = buttons(in: try XCTUnwrap(window.contentView))
-        let states = ["Floating above all windows", "On the desk"]
-        return try XCTUnwrap(all.first { states.contains($0.accessibilityLabel() ?? "") }, "no pin button")
+        return try XCTUnwrap(all.first { $0.accessibilityLabel() == "Float on Top" }, "no pin button")
     }
 
     private func waitForAlpha(of window: NSWindow, toReach target: CGFloat) {
@@ -130,7 +134,8 @@ import XCTest
         window.contentView?.layoutSubtreeIfNeeded()
 
         var pin = try pinButton(in: window)
-        XCTAssertEqual(pin.accessibilityLabel(), "Floating above all windows")
+        XCTAssertEqual(pin.accessibilityLabel(), "Float on Top")
+        XCTAssertEqual(pin.accessibilityValue() as? String, "on")
         XCTAssertFalse(pin.toolTip?.isEmpty ?? true)
         let hitArea = pin.alignmentRect(forFrame: pin.frame)
         XCTAssertEqual(hitArea.width, CGFloat(24))
@@ -141,12 +146,16 @@ import XCTest
         XCTAssertEqual(try controller(desk, note).floatLevel, .desktop)
         XCTAssertEqual(window.level, desktopLevel)
         pin = try pinButton(in: window)
-        XCTAssertEqual(pin.accessibilityLabel(), "On the desk")
+        XCTAssertEqual(pin.accessibilityLabel(), "Float on Top", "the name does not change with the state")
+        XCTAssertEqual(pin.accessibilityValue() as? String, "off")
         XCTAssertTrue(pin.toolTip?.contains("On the desk") ?? false)
 
         pin.performClick(nil)
         XCTAssertEqual(try controller(desk, note).floatLevel, .floating)
-        XCTAssertEqual(try pinButton(in: window).accessibilityLabel(), "Floating above all windows")
+        XCTAssertEqual(try pinButton(in: window).accessibilityValue() as? String, "on")
+        let items = try XCTUnwrap(pin.menu).items
+        XCTAssertEqual(items.map(\.title), ["Float on Top", "Translucent"])
+        XCTAssertEqual(items.map(\.keyEquivalent), ["f", "t"])
     }
 
     func testTheColourMenuNoLongerCarriesTheFloatLevel() throws {
@@ -154,7 +163,9 @@ import XCTest
         let desk = makeDesk()
         desk.restoreActiveNotes()
         let controller = try controller(desk, note)
-        XCTAssertFalse(controller.responds(to: NSSelectorFromString("pickFloatLevel:")))
+        XCTAssertEqual(controller.makeColorMenu().items.map(\.title), NoteColor.allCases.map(\.displayName))
+        desk.toggleDailyNote()
+        XCTAssertEqual(try XCTUnwrap(desk.dailyNote).makeColorMenu().items.map(\.title), NoteColor.allCases.map(\.displayName))
     }
 
     func testTheFloatLevelPersistsAcrossARelaunchThroughTheLayoutStore() throws {
@@ -309,23 +320,26 @@ import XCTest
         desk.restoreActiveNotes()
         desk.toggleDailyNote()
         let window = try window(desk, note)
+        let daily = try XCTUnwrap(desk.dailyNote?.window as? NoteWindow)
+        let noteWindow = try XCTUnwrap(window as? NoteWindow)
         XCTAssertFalse(isolated.settings.hideWhileScreenSharing)
-        XCTAssertEqual(window.sharingType, .readOnly)
+        XCTAssertEqual(noteWindow.requestedSharingType, .readOnly)
 
         desk.toggleHideWhileScreenSharing()
-        XCTAssertEqual(window.sharingType, NSWindow.SharingType.none)
-        XCTAssertEqual(try XCTUnwrap(desk.dailyNote?.window).sharingType, NSWindow.SharingType.none)
+        XCTAssertEqual(noteWindow.requestedSharingType, NSWindow.SharingType.none)
+        XCTAssertEqual(daily.requestedSharingType, NSWindow.SharingType.none)
 
         let second = makeDesk()
         second.restoreActiveNotes()
-        XCTAssertEqual(try self.window(second, note).sharingType, NSWindow.SharingType.none, "the option outlives a relaunch")
+        let reopened = try XCTUnwrap(self.window(second, note) as? NoteWindow)
+        XCTAssertEqual(reopened.requestedSharingType, NSWindow.SharingType.none, "the option outlives a relaunch")
 
+        // The same windows, no relaunch. What a window reports back is not read:
+        // without a live screen every write reads back as `.none`, so this proves
+        // the value the app asks for, not what the window server does with it.
         desk.toggleHideWhileScreenSharing()
-        // A window that already took `.none` keeps reporting it in a test host, so
-        // the way back is read from a window opened after the switch went off.
-        let third = makeDesk()
-        third.restoreActiveNotes()
-        XCTAssertEqual(try self.window(third, note).sharingType, .readOnly)
+        XCTAssertEqual(noteWindow.requestedSharingType, .readOnly)
+        XCTAssertEqual(daily.requestedSharingType, .readOnly)
     }
 
     // MARK: - Daily note
@@ -337,7 +351,7 @@ import XCTest
         let window = try XCTUnwrap(daily.window)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(window.level, .floating)
-        XCTAssertEqual(try pinButton(in: window).accessibilityLabel(), "Floating above all windows")
+        XCTAssertEqual(try pinButton(in: window).accessibilityValue() as? String, "on")
 
         try pinButton(in: window).performClick(nil)
         XCTAssertEqual(daily.floatLevel, .desktop)
@@ -361,21 +375,104 @@ import XCTest
         let daily = try XCTUnwrap(desk.dailyNote)
         let window = try XCTUnwrap(daily.window)
         daily.setTranslucent(true)
+        waitForAlpha(of: window, toReach: NoteWindow.translucentAlpha)
         XCTAssertEqual(window.alphaValue, NoteWindow.translucentAlpha)
         try hover(window, true)
+        waitForAlpha(of: window, toReach: 1)
         XCTAssertEqual(window.alphaValue, CGFloat(1))
         try hover(window, false)
+        waitForAlpha(of: window, toReach: NoteWindow.translucentAlpha)
         XCTAssertEqual(window.alphaValue, NoteWindow.translucentAlpha)
         daily.setTranslucent(false)
+        waitForAlpha(of: window, toReach: 1)
         XCTAssertEqual(window.alphaValue, CGFloat(1))
+    }
+
+    // MARK: - Summoned Desk windows
+
+    private func becomeKey(_ window: NSWindow, _ controller: NSWindowDelegate) {
+        controller.windowDidBecomeKey?(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+    }
+
+    private func resignKey(_ window: NSWindow, _ controller: NSWindowDelegate) {
+        controller.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: window))
+    }
+
+    func testADeskNoteFloatsWhileKeyAndGoesBackWhenItResignsWithoutChangingItsStoredLevel() throws {
+        let note = seed("D", floatLevel: .desktop)
+        let desk = makeDesk()
+        desk.restoreActiveNotes()
+        let window = try window(desk, note)
+        let controller = try controller(desk, note)
+        XCTAssertEqual(window.level, desktopLevel)
+
+        becomeKey(window, controller)
+        XCTAssertEqual(window.level, .floating, "a summoned note must not open under the app in front")
+        XCTAssertEqual(controller.floatLevel, .desktop)
+        XCTAssertEqual(desk.layout.layout(for: note.id)?.level, .desktop)
+        XCTAssertFalse(window.collectionBehavior.contains(.canJoinAllSpaces), "it still belongs to its own desk")
+
+        desk.toggleShowOverFullScreen()
+        XCTAssertEqual(window.level, .floating, "a switch does not drop a note that is key")
+
+        resignKey(window, controller)
+        XCTAssertEqual(window.level, desktopLevel)
+        XCTAssertEqual(controller.floatLevel, .desktop)
+    }
+
+    func testTheDailyNoteOnTheDeskFloatsWhileKeyToo() throws {
+        let desk = makeDesk()
+        desk.toggleDailyNote()
+        let daily = try XCTUnwrap(desk.dailyNote)
+        let window = try XCTUnwrap(daily.window)
+        daily.setFloatLevel(.desktop)
+        XCTAssertEqual(window.level, desktopLevel)
+
+        becomeKey(window, daily)
+        XCTAssertEqual(window.level, .floating)
+        XCTAssertEqual(daily.floatLevel, .desktop)
+        XCTAssertEqual(DailyNote.loadState(settings: isolated.settings).level, .desktop)
+
+        resignKey(window, daily)
+        XCTAssertEqual(window.level, desktopLevel)
+    }
+
+    // MARK: - Float and Desk without a daily note window
+
+    func testDeskAllSetsTheStoredStateOfADailyNoteThatHasNoWindowYet() throws {
+        let desk = makeDesk()
+        XCTAssertNil(desk.dailyNote)
+
+        desk.deskAll()
+        XCTAssertEqual(DailyNote.loadState(settings: isolated.settings).level, .desktop)
+
+        desk.toggleDailyNote()
+        XCTAssertEqual(try XCTUnwrap(desk.dailyNote).floatLevel, .desktop)
+        XCTAssertEqual(try XCTUnwrap(desk.dailyNote?.window).level, desktopLevel)
+
+        desk.dailyNote?.window?.orderOut(nil)
+        desk.floatAll()
+        XCTAssertEqual(DailyNote.loadState(settings: isolated.settings).level, .floating)
+    }
+
+    // MARK: - Narrow stored widths
+
+    func testANoteStoredNarrowerThanTheMinimumOpensAtTheMinimumWidth() throws {
+        let note = seed("W")
+        let layoutURL = isolated.settings.layoutURL
+        let narrow = DeviceLayoutStore(url: layoutURL)
+        narrow.set(NoteLayout(x: 40, y: 140, width: 136, height: 200), for: note.id)
+        narrow.flush()
+
+        let desk = makeDesk()
+        desk.restoreActiveNotes()
+        XCTAssertEqual(try window(desk, note).frame.width, NoteWindow.minimumWidth)
     }
 
     // MARK: - Non-activating panel prototype
 
     func testNotePanelsActivateTheAppByDefault() throws {
-        defer { UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey) }
-        UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey)
-        XCTAssertFalse(NoteWindow.usesNonActivatingPanel)
+        XCTAssertFalse(isolated.settings.nonActivatingNotePanels)
         let note = seed("P")
         let desk = makeDesk()
         desk.restoreActiveNotes()
@@ -388,8 +485,7 @@ import XCTest
     }
 
     func testThePrototypeFlagGivesNotesAPanelThatDoesNotActivateTheApp() throws {
-        defer { UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey) }
-        UserDefaults.standard.set(true, forKey: NoteWindow.nonActivatingDefaultsKey)
+        isolated.settings.nonActivatingNotePanels = true
         let note = seed("P")
         let desk = makeDesk()
         desk.restoreActiveNotes()

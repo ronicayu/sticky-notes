@@ -258,7 +258,7 @@ import XCTest
         let controller = try open(labels: ["work"])
         controller.window?.contentView?.layoutSubtreeIfNeeded()
 
-        for label in ["Collapse note", "Color", "Floating above all windows", "Archive note", "Labels"] {
+        for label in ["Collapse note", "Color", "Float on Top", "Archive note", "Labels"] {
             let button = try button(labelled: label, in: controller)
             let parent = try XCTUnwrap(button.superview)
             // Clicks reach a button only where it overlaps its parent.

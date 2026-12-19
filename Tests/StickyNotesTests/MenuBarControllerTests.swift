@@ -118,7 +118,7 @@ import XCTest
 
     func testTheNotesMenuHasFloatAllDeskAllAndTheTwoSwitches() throws {
         let menu = try XCTUnwrap(menuBar.statusMenu)
-        for title in ["Float All", "Desk All", "Show Over Full-Screen Apps", "Hide Notes While Screen Sharing"] {
+        for title in ["Float All Notes", "Put All Notes on Desk", "Show Over Full-Screen Apps", "Hide Notes While Screen Sharing"] {
             let found = try item(titled: title, in: menu)
             XCTAssertTrue(found.target === desk, title)
             XCTAssertNotNil(found.action, title)
@@ -160,11 +160,11 @@ import XCTest
         desk.presentWindow(for: note, activate: false)
         let controller = try XCTUnwrap(desk.windowControllers[note.id])
 
-        let deskAll = try item(titled: "Desk All", in: menu)
+        let deskAll = try item(titled: "Put All Notes on Desk", in: menu)
         NSApp.sendAction(try XCTUnwrap(deskAll.action), to: deskAll.target, from: deskAll)
         XCTAssertEqual(controller.floatLevel, .desktop)
 
-        let floatAll = try item(titled: "Float All", in: menu)
+        let floatAll = try item(titled: "Float All Notes", in: menu)
         NSApp.sendAction(try XCTUnwrap(floatAll.action), to: floatAll.target, from: floatAll)
         XCTAssertEqual(controller.floatLevel, .floating)
     }

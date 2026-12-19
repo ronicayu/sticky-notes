@@ -31,6 +31,7 @@ final class Settings {
         static let bodyFontSize = "bodyFontSize"
         static let showOverFullScreenApps = "showOverFullScreenApps"
         static let hideWhileScreenSharing = "hideWhileScreenSharing"
+        static let nonActivatingNotePanels = "nonActivatingNotePanels"
     }
 
     var useICloud: Bool {
@@ -125,6 +126,13 @@ final class Settings {
     var hideWhileScreenSharing: Bool {
         get { defaults.bool(forKey: Keys.hideWhileScreenSharing) }
         set { defaults.set(newValue, forKey: Keys.hideWhileScreenSharing) }
+    }
+
+    /// Prototype, off, with no switch in the app: `defaults write` the key to try
+    /// note panels that do not activate the app.
+    var nonActivatingNotePanels: Bool {
+        get { defaults.bool(forKey: Keys.nonActivatingNotePanels) }
+        set { defaults.set(newValue, forKey: Keys.nonActivatingNotePanels) }
     }
 
     /// Color applied to a newly-created note. Defaults to yellow.
