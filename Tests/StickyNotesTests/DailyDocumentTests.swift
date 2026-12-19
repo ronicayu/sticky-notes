@@ -1357,21 +1357,83 @@ final class DailyDocumentTests: XCTestCase {
 
         // The app stays open; the other Mac types Tuesday's note, and a conflict version of it appears.
         clock.advance(by: day)
-        try writeForeign("typed on Tuesday", daysFromNow: 1)
-        let tuesday = try url(daysFromNow: 1)
+        try writeForeign("typed on Tuesday")
+        let tuesday = try url()
         let before = try Data(contentsOf: tuesday)
         let modified = try modification(of: tuesday)
         var resolved = 0
         let version = try conflictVersion("a Tuesday version", computer: "Laptop") { resolved += 1 }
-        document.conflictVersionsProvider = { _ in [version] }
+        var asked = 0
+        document.conflictVersionsProvider = { _ in asked += 1; return [version] }
         guard case .rolled = document.rolloverIfNeeded(now: clock.now()) else { return XCTFail("the day did not move") }
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
         document.storeDidChange()
         scheduler.advance(by: 60)
 
+        XCTAssertGreaterThan(asked, 0, "the sweep of Tuesday's file did not run")
+        XCTAssertTrue(document.hasOtherVersions, "the sweep ran and left the version")
         XCTAssertEqual(try Data(contentsOf: tuesday), before)
         XCTAssertEqual(try modification(of: tuesday), modified)
         XCTAssertEqual(resolved, 0)
+    }
+
+    func testAVersionOfTheOtherMacWithThisMacsLastTextGivesNoAuthority() throws {
+        let lineage = WriteLineage()
+        let file = DailyFile(clock: clock, lineage: lineage)
+        let url = try url()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "rewritten on the laptop".write(to: url, atomically: true, encoding: .utf8)
+        file.url = url
+        file.computerName = "This Mac"
+        file.otherVersionsRemover = { _ in XCTFail("removed without authority") }
+        lineage.record(body: "last text of this Mac", at: clock.now(), for: NoteStore.lineageKey(url))
+        let other = try conflictVersion("last text of this Mac", computer: "The Laptop")
+        let own = try conflictVersion("last text of this Mac", computer: "This Mac")
+        file.otherVersionsRemover = { _ in }
+
+        XCTAssertEqual(file.resolveConflictsReporting([other]), .leftAlone)
+        XCTAssertNotEqual(file.resolveConflictsReporting([own]), .leftAlone)
+    }
+
+    func testTheDailyNoteShowsOtherVersionsAndTheCommandMergesThem() throws {
+        try writeForeign("from the other Mac")
+        var present = true
+        var resolved = 0
+        let version = try conflictVersion("from the laptop", computer: "Laptop") { resolved += 1; present = false }
+        let document = makeOtherMac { present ? [version] : [] }
+        document.otherVersionsRemover = { _ in present = false }
+        var changes = 0
+        document.otherVersionsDidChange = { changes += 1 }
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+        XCTAssertTrue(document.hasOtherVersions)
+        XCTAssertEqual(resolved, 0)
+
+        document.mergeOtherVersions()
+
+        XCTAssertEqual(resolved, 1)
+        XCTAssertTrue(try text().contains("from the laptop"))
+        XCTAssertFalse(document.hasOtherVersions)
+        XCTAssertEqual(changes, 2, "the marker came and went once")
+    }
+
+    func testTheDailyMarkerGoesWhenTheVersionsAreGone() throws {
+        try writeForeign("from the other Mac")
+        var present = true
+        let version = try conflictVersion("from the laptop", computer: "Laptop")
+        let document = makeOtherMac { present ? [version] : [] }
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        XCTAssertTrue(document.hasOtherVersions)
+
+        present = false
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+
+        XCTAssertFalse(document.hasOtherVersions)
     }
 
     func testAMacMergesAConflictOverItsOwnWriteAfterARelaunch() throws {

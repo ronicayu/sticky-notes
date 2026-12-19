@@ -17,7 +17,8 @@ import AppKit
         WriteLineage.shared.useFile(settings.writeLineageURL)
         TrashLedger.shared.useFile(
             settings.trashLedgerURL,
-            seedingFrom: earlierVersionRan ? root.appendingPathComponent(".trash", isDirectory: true) : nil)
+            seedingFrom: earlierVersionRan ? root.appendingPathComponent(".trash", isDirectory: true) : nil,
+            isOwn: { NoteStore.holdsTextSaved(in: .shared, byFileAt: $0) })
         self.init(
             store: NoteStore(rootURL: root),
             settings: settings,

@@ -447,6 +447,33 @@ final class StorageSwitchTests: XCTestCase {
         XCTAssertTrue(content.contains("written on the other Mac"), content)
     }
 
+    /// Switching back is a command of the person's: conflict versions of the file that the
+    /// copy is merged into are merged in too, although the lineage of both roots was forgotten.
+    func testSwitchingBackMergesTheConflictVersionsOfTheFileItMergesInto() throws {
+        let store = NoteStore(rootURL: folder("a"))
+        let note = makeNote("P\nQ")
+        store.save(note)
+        store.reconfigure(rootURL: folder("b"))
+        try edit(store, note.id) { $0.content = "P\nQ\nwritten on b" }
+        let otherMac = NoteStore(rootURL: folder("a"), lineage: WriteLineage(), trashLedger: TrashLedger())
+        try edit(otherMac, note.id) { $0.content = "P\nQ\nwritten on the other Mac" }
+        let version = root.appendingPathComponent("version.md")
+        try "---\nid: \(note.id.uuidString)\nupdated: 2030-01-01T00:00:00Z\n---\nP\nQ\nonly in the version\n"
+            .write(to: version, atomically: true, encoding: .utf8)
+        var resolved = 0
+        store.conflictVersionsProvider = { url in
+            url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "a" && resolved == 0
+                ? [.init(url: version, markResolved: { resolved += 1 })] : []
+        }
+        store.otherVersionsRemover = { _ in }
+
+        store.reconfigure(rootURL: folder("a"))
+
+        XCTAssertEqual(resolved, 1)
+        let content = try XCTUnwrap(store.loadActive().first).content
+        XCTAssertTrue(content.contains("only in the version"), content)
+    }
+
     func testWhatOnlyTheOtherRootChangedIsKeptWithoutAConflictedCopy() throws {
         let store = NoteStore(rootURL: folder("a"))
         let note = makeNote("P\nQ")

@@ -19,6 +19,7 @@ final class IdleMacTests: XCTestCase {
         try fm.createDirectory(at: versionsFolder, withIntermediateDirectories: true)
         clock = ManualClock()
         scheduler = TestScheduler(clock: clock)
+        NoteStore.systemComputerName = "This Mac"
     }
 
     override func tearDownWithError() throws {
@@ -63,11 +64,15 @@ final class IdleMacTests: XCTestCase {
         var urls: [URL]
         var resolved = 0
         var removals = 0
-        init(_ urls: [URL]) { self.urls = urls }
+        let computer: String?
+        init(_ urls: [URL], computer: String? = nil) {
+            self.urls = urls
+            self.computer = computer
+        }
 
         func install(on store: NoteStore) {
             store.conflictVersionsProvider = { [self] _ in
-                urls.map { url in .init(url: url, markResolved: { [self] in resolved += 1 }) }
+                urls.map { url in .init(url: url, markResolved: { [self] in resolved += 1 }, savingComputer: computer) }
             }
             store.otherVersionsRemover = { [self] _ in
                 removals += 1
@@ -171,6 +176,65 @@ final class IdleMacTests: XCTestCase {
         XCTAssertEqual(relaunched.resolveConflicts(), 0)
         XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes)
         XCTAssertEqual(otherVersions.resolved, 0)
+    }
+
+    /// The other Mac saved the text this Mac last wrote (a colour change keeps the text), then
+    /// rewrote it. That save is no proof that this Mac wrote the file.
+    func testASaveOfTheOtherMacThatHoldsThisMacsLastTextGivesNoAuthority() throws {
+        let macA = makeMac()
+        let macB = makeMac()
+        var note = newNote("first line")
+        macA.save(note)
+        let file = try fileURL(of: note, in: macA)
+        note.content = "first line\nrewritten on B"
+        macB.save(note)
+        let versions = Versions([try version(of: note, content: "first line")], computer: "The Laptop")
+        versions.install(on: macA)
+        let before = try snapshotOfFile(file)
+
+        XCTAssertEqual(macA.resolveConflicts(), 0)
+
+        XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes)
+        XCTAssertEqual(versions.resolved, 0)
+    }
+
+    func testASaveOfThisMacThatHoldsItsLastTextKeepsTheAuthority() throws {
+        let macA = makeMac()
+        let macB = makeMac()
+        var note = newNote("first line")
+        macA.save(note)
+        note.content = "first line\nrewritten on B"
+        macB.save(note)
+        let versions = Versions([try version(of: note, content: "first line")], computer: "This Mac")
+        versions.install(on: macA)
+
+        macA.resolveConflicts()
+
+        XCTAssertEqual(versions.resolved, 1)
+    }
+
+    func testTheTrashLedgerTakesOnlyTheFilesThatHoldTextThisMacSaved() throws {
+        let lineage = WriteLineage()
+        let macA = NoteStore(
+            rootURL: root.appendingPathComponent("vault"), clock: clock, lineage: lineage, trashLedger: TrashLedger())
+        macA.offMain = .inline
+        stores.append(macA)
+        let mine = newNote("saved on this Mac")
+        macA.save(mine)
+        let trash = macA.trashURL
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let ownFile = trash.appendingPathComponent("mine.md")
+        try fm.copyItem(at: try fileURL(of: mine, in: macA), to: ownFile)
+        let theirFile = trash.appendingPathComponent("theirs.md")
+        try "---\nid: \(UUID().uuidString)\n---\nwritten on the other Mac\n".write(to: theirFile, atomically: true, encoding: .utf8)
+
+        let ledger = TrashLedger()
+        ledger.useFile(
+            root.appendingPathComponent("seeded.json"), seedingFrom: trash,
+            isOwn: { NoteStore.holdsTextSaved(in: lineage, byFileAt: $0) })
+
+        XCTAssertTrue(ledger.contains(ownFile))
+        XCTAssertFalse(ledger.contains(theirFile))
     }
 
     /// The window of an idle Mac has the caret in the note while the other Mac types. Losing

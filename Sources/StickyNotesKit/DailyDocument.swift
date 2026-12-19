@@ -171,9 +171,13 @@ final class DailyFile: NoteRepository {
         case merged
         /// The merged text could not be written, so the versions are still there.
         case couldNotWrite
+        /// This Mac has no authority over the conflict: it wrote nothing and left the versions.
+        case leftAlone
     }
 
-    func resolveConflictsReporting(_ conflicts: [NoteStore.ConflictVersionHandle]) -> MergeOutcome {
+    func resolveConflictsReporting(
+        _ conflicts: [NoteStore.ConflictVersionHandle], userInitiated: Bool = false
+    ) -> MergeOutcome {
         guard let url = url, !conflicts.isEmpty else { return .unchanged }
         // Without the current file nothing can be judged, and resolving the
         // versions now would discard the only readable copies.
@@ -209,16 +213,20 @@ final class DailyFile: NoteRepository {
 
         let history = lineage.history(for: NoteStore.lineageKey(url))
         let thisComputer = computerName
-        let hasAuthority = history.isNewest(full: NoteStore.contentHash(current))
+        let hasAuthority = userInitiated
+            || history.isNewest(full: NoteStore.contentHash(current))
             || conflictNotes.contains {
-                history.isNewest(full: NoteStore.contentHash($0.note))
+                // A save of the other Mac that holds the text of this Mac's last write is no proof
+                // that this Mac wrote it.
+                (history.isNewest(full: NoteStore.contentHash($0.note))
+                    && ($0.computer.map { WriteLineage.isSameComputer($0, thisComputer) } ?? true))
                     || history.isOwnEarlierSave(
                         full: NoteStore.contentHash($0.note), savedAt: $0.savedAt,
                         computer: $0.computer, thisComputer: thisComputer)
             }
         guard hasAuthority else {
             mergeLanded = false
-            return .unchanged
+            return .leftAlone
         }
         let handled = ConflictResolver.handlingStaleFile(
             current, newestBody: history.newestBody,
@@ -421,6 +429,7 @@ final class DailyDocument {
         day = calendar.startOfDay(for: now)
         url = DailyNote.resolvedURL(for: day, settings: settings)
         file.url = url
+        setHasOtherVersions(false)
         // Before reading: a duplicate left by an earlier collision holds text
         // that belongs in the file about to be loaded.
         healDuplicates(now: now)
@@ -560,24 +569,49 @@ final class DailyDocument {
     /// first, so the merge is made with it: merged afterwards, a version that
     /// already holds the typing comes back as a second copy of it. If that write
     /// fails, or the merged text cannot be written, a retry is armed.
-    private func resolveConflictVersions(_ conflicts: [NoteStore.ConflictVersionHandle]) {
+    private func resolveConflictVersions(_ conflicts: [NoteStore.ConflictVersionHandle], userInitiated: Bool = false) {
         conflictRetry?.cancel()
         conflictRetry = nil
         guard !conflicts.isEmpty else {
             conflictRetryAttempts = 0
+            setHasOtherVersions(false)
             return
         }
         guard flush() else {
             armConflictRetry()
             return
         }
-        if file.resolveConflictsReporting(conflicts) == .couldNotWrite {
+        let outcome = file.resolveConflictsReporting(conflicts, userInitiated: userInitiated)
+        setHasOtherVersions(outcome == .leftAlone)
+        if outcome == .couldNotWrite {
             armConflictRetry()
         } else {
             conflictRetryAttempts = 0
         }
         // Asked for after the folder's change was already taken in: the merge is a change too.
         adoptDiskState()
+    }
+
+    /// Conflict versions of today's file are there and this Mac may not merge them.
+    private(set) var hasOtherVersions = false
+    /// Called when `hasOtherVersions` changes.
+    var otherVersionsDidChange: () -> Void = {}
+
+    private func setHasOtherVersions(_ value: Bool) {
+        guard hasOtherVersions != value else { return }
+        hasOtherVersions = value
+        otherVersionsDidChange()
+    }
+
+    /// The person's command to merge today's other versions in: their action is the authority.
+    func mergeOtherVersions() {
+        guard let url = url else { return }
+        let provider = UncheckedSendable(file.conflictVersionsProvider)
+        offMain.ask({ UncheckedSendable(provider.value(url)) }) { [weak self] found in
+            guard let self, self.url == url else { return }
+            self.resolveConflictVersions(found.value, userInitiated: true)
+            self.setHasOtherVersions(false)
+        }
     }
 
     /// A merge that waited on a write, or could not be written, is tried again
