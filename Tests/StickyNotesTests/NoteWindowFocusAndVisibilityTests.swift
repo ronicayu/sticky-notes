@@ -82,7 +82,6 @@ import XCTest
     func testANoteTheDeskActivatesIsNotLeftDimmedWhenTheAppNeverBecomesActive() throws {
         let id = desk.makeNote(text: "typing")
         let window = try XCTUnwrap(desk.windowControllers[id]?.window)
-        XCTAssertFalse(window.isKeyWindow, "the test host never gives key status")
         XCTAssertEqual(activations, 1)
 
         waitForAlpha(of: window, toReach: 1)

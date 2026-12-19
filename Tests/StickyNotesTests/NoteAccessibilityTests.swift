@@ -268,9 +268,18 @@ import XCTest
         }
     }
 
-    func testTheArchiveButtonIsCalledArchiveAndIsNotATrashCan() throws {
+    func testTheArchiveButtonShowsAnArchiveBoxNotATrashCan() throws {
         let archive = try button(labelled: "Archive note", in: try open())
         XCTAssertEqual(archive.toolTip, "Archive")
+
+        func picture(_ symbol: String) throws -> Data {
+            let image = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NoteWindowController.chromeSymbolConfig))
+            return try XCTUnwrap(image.tiffRepresentation)
+        }
+        let shown = try XCTUnwrap(archive.image?.tiffRepresentation)
+        XCTAssertEqual(shown, try picture("archivebox"))
+        XCTAssertNotEqual(shown, try picture("trash"))
     }
 
     // MARK: - Resize grip

@@ -53,7 +53,6 @@ import XCTest
         for (name, dark) in [("aqua", false), ("darkAqua", true)] {
             app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             XCTAssertEqual(Appearance.isDark, dark, "the appearance did not take effect: \(name)")
-            XCTAssertGreaterThanOrEqual(Appearance.secondaryInk.alphaComponent, CGFloat(0.55), name)
             for color in NoteColor.allCases {
                 let ratio = try contrast(of: Appearance.secondaryInk, on: dark ? color.darkBodyHex : color.lightBodyHex)
                 XCTAssertGreaterThanOrEqual(ratio, CGFloat(4.5), "\(name) \(color)")

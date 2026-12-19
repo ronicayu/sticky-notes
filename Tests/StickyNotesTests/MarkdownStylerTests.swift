@@ -60,7 +60,7 @@ import XCTest
         }
     }
 
-    func testListNumbersAndBulletsUseLegibleInkInLightAndDark() throws {
+    func testListNumbersAndBulletsUseTheSecondaryInkInLightAndDark() throws {
         let app = NSApplication.shared
         let original = app.appearance
         defer { app.appearance = original }
@@ -70,7 +70,7 @@ import XCTest
             for source in ["- bullet", "1. first"] {
                 let storage = styled(source)
                 let ink = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
-                XCTAssertGreaterThanOrEqual(ink.alphaComponent, CGFloat(0.55), "\(name): \(source)")
+                XCTAssertEqual(ink, Appearance.secondaryInk, "\(name): \(source)")
             }
         }
     }

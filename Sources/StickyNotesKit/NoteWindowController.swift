@@ -632,7 +632,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         }
     }
 
-    private static let chromeSymbolConfig = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+    static let chromeSymbolConfig = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
 
     private static func makeChromeButton(symbol: String, tooltip: String) -> NSButton {
         let button = NSButton()
