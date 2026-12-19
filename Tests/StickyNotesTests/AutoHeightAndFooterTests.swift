@@ -81,6 +81,29 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         XCTAssertFalse(layout.layout(for: controller.noteId)?.sizedByHand ?? true)
     }
 
+    func testANoteGrowsWhenTheCaretRevealsALongLinkAddressAndDoesNotShrinkUntilItLosesFocus() throws {
+        let address = "https://example.com/" + String(repeating: "a", count: 400)
+        let text = lines(4) + "\n[the page](\(address))\nafter"
+        let controller = makeNote(text: text, top: 800, height: 200)
+        let window = try XCTUnwrap(controller.window)
+        controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        controller.fitHeightToText()
+        let hidden = window.frame.height
+
+        controller.textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "the page").location + 2, length: 0))
+        scheduler.advance(by: 0)
+        let revealed = window.frame.height
+        XCTAssertGreaterThan(revealed, hidden, "the revealed address wraps and needs room")
+
+        controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        scheduler.advance(by: 0)
+        XCTAssertEqual(window.frame.height, revealed, "moving the caret away does not make the note jump back")
+
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        scheduler.advance(by: 0)
+        XCTAssertEqual(window.frame.height, hidden, "losing focus fits the text as it is now")
+    }
+
     func testANoteShrinksBackButNeverBelowTheHeightANewNoteOpensAt() throws {
         let controller = makeNote(text: lines(20), top: 800, height: 600)
         let window = try XCTUnwrap(controller.window)

@@ -47,6 +47,9 @@ final class SlashReplacement: NSObject {
 
     /// Called first on every user edit, before the text is restyled.
     var onTextChange: ((String) -> Void)?
+    /// Called when showing or hiding markers changed how the text is laid out, which can change
+    /// how tall it is.
+    var onLayoutChange: (() -> Void)?
     /// Called when Up is pressed on the first line. Nil leaves the key alone.
     var onMoveUpFromFirstLine: (() -> Void)?
     /// The labels offered when a `#word` is typed. Nil turns the completion off.
@@ -219,6 +222,7 @@ final class SlashReplacement: NSObject {
         if touched {
             layoutManager.ensureLayout(for: layoutManager.textContainers[0])
             textView.window?.invalidateCursorRects(for: textView)
+            onLayoutChange?()
         }
     }
 

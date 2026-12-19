@@ -496,6 +496,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             self.updateDateLabel()
             self.scheduleAutoHeight()
         }
+        editor.onLayoutChange = { [weak self] in self?.scheduleAutoHeight(growOnly: true) }
         editor.onMoveUpFromFirstLine = { [weak self] in self?.focusTitle() }
         editor.labelProvider = { [weak store] in store?.allLabels() ?? [] }
         editor.onLabelTyped = { [weak self] name in self?.addLabel(name) }
@@ -851,17 +852,26 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     /// Ask for the height to be fitted to the text. Any number of edits within a
     /// run-loop turn make one resize.
-    private func scheduleAutoHeight() {
-        guard followsText, !geometry.collapsed, autoHeightTask == nil else { return }
+    private func scheduleAutoHeight(growOnly: Bool = false) {
+        guard followsText, !geometry.collapsed else { return }
+        if !growOnly { autoHeightGrowsOnly = false }
+        guard autoHeightTask == nil else { return }
+        autoHeightGrowsOnly = growOnly
         autoHeightTask = scheduler.schedule(after: 0) { [weak self] in
-            self?.autoHeightTask = nil
-            self?.fitHeightToText()
+            guard let self = self else { return }
+            self.autoHeightTask = nil
+            self.fitHeightToText(growOnly: self.autoHeightGrowsOnly)
         }
     }
 
+    /// True while the only reason for the pending fit is a marker that the caret showed: the
+    /// note then grows to keep the revealed text in view, but does not shrink again until the
+    /// next edit or until it loses focus, so that moving the caret does not make it jump.
+    private var autoHeightGrowsOnly = false
+
     /// Resize now so the text fits, keeping the top edge where it is. The layout
     /// is told; the note file is not. While the window is moving, the fit waits.
-    func fitHeightToText() {
+    func fitHeightToText(growOnly: Bool = false) {
         guard followsText, !geometry.collapsed else { return }
         guard frameAnimationDepth == 0 else {
             fitWhenAnimationEnds = true
@@ -871,7 +881,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
               !isFadingOut, !noteDocument.isClosed, layoutFitsScreens else { return }
         let height = ceil(heightFittingText)
         var frame = window.frame
-        guard abs(frame.height - height) >= 0.5 else { return }
+        guard abs(frame.height - height) >= 0.5, !growOnly || height > frame.height else { return }
         frame.origin.y = frame.maxY - height
         frame.size.height = height
         isPlacingItself = true
@@ -1237,6 +1247,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         }
         updateAlpha()
         updateChromeVisibility()
+        scheduleAutoHeight()
         editor.dismissLabelCompletion()
         editor.endComposition()
         noteDocument.blur()
