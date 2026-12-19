@@ -391,4 +391,68 @@ import XCTest
         XCTAssertEqual(try Data(contentsOf: file), bytes)
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date, modified)
     }
+
+    /// Auto-height, the footer, the palette and aliases only read the note. Its file
+    /// keeps its bytes and its modification time through all of them.
+    func testAutoHeightTheFooterThePaletteAndAliasesNeverWriteTheNoteFile() throws {
+        var note = Note.makeNew(frame: NSRect(x: 100, y: 300, width: 260, height: 220), now: clock.now())
+        note.title = "Groceries"
+        note.content = (1...40).map { "item \($0)" }.joined(separator: "\n")
+        note.preserved.layout = [.verbatim("aliases: [Shopping]")]
+        store.save(note)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: store.activeURL, includingPropertiesForKeys: nil
+        ).first { $0.pathExtension == "md" })
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("aliases: [Shopping]"))
+        let bytes = try Data(contentsOf: file)
+        let modified = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+
+        desk.presentWindow(for: note)
+        let controller = try XCTUnwrap(desk.windowControllers[note.id])
+        keyWindow = controller.window
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertEqual(controller.bufferedNote.aliases, ["Shopping"])
+
+        // Auto-height.
+        controller.visibleScreenFrames = { [window] in [window.frame.insetBy(dx: -800, dy: -400)] }
+        controller.fitHeightToText()
+        XCTAssertGreaterThan(window.frame.height, 220 as CGFloat)
+
+        // Footer.
+        let hover = try XCTUnwrap(window.contentView as? HoverTrackingView)
+        hover.onHoverChange?(true)
+        XCTAssertTrue(controller.isFooterShown)
+        hover.onHoverChange?(false)
+        XCTAssertFalse(controller.isFooterShown)
+
+        // Palette.
+        for query in ["Float on Top", "Translucent", "Arrange: Cascade", "Show Markdown Source", "Show Markdown Source"] {
+            keyWindow = window
+            run(query, in: try openPalette())
+        }
+
+        // Aliases.
+        XCTAssertEqual(NoteSearch.rank(store.loadActive(), query: "shoppng").first?.note.id, note.id)
+        desk.showQuickSwitcher(query: "shopping")
+        XCTAssertEqual(desk.switcher?.resultCount, 1)
+        desk.switcher?.dismiss()
+        XCTAssertEqual(WikiLink.resolve("shopping", in: store.loadActive())?.id, note.id)
+
+        _ = desk.flushPendingSaves()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date, modified)
+    }
+
+    func testTheWelcomeNoteNamesTheShortcutsTheAppHas() throws {
+        _ = try openNote()
+        let palette = try openPalette()
+        let body = WelcomeNote.body
+
+        XCTAssertTrue(body.contains(try command("Float on Top", in: palette).shortcut))
+        XCTAssertTrue(body.contains(try command("Show Markdown Source", in: palette).shortcut))
+        let actions = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu)
+            .flatMap(\.items).first { $0.title == "Actions…" })
+        XCTAssertTrue(body.contains(ActionPalette.shortcut(of: actions)))
+    }
 }

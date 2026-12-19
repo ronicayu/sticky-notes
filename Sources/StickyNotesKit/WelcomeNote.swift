@@ -34,7 +34,7 @@ enum WelcomeNote {
             id: UUID(),
             title: "Welcome",
             content: body,
-            width: 320, height: 340,
+            width: 340, height: 410,
             color: .yellow,
             labels: [],
             floatLevel: .floating,
@@ -109,10 +109,11 @@ enum WelcomeNote {
     - [ ] Try a `#label` on a new note, then hide it from the menu bar
     - [ ] Double-click this note's top bar to collapse it
 
-    **⌘B** bolds, **⌘↩** turns a line into a task, and **⇥** indents a list.
+    **⌘K** lists every command, **⌥⌘F** pins a note on top, \
+    **⌥⌘U** shows the Markdown source and **⇥** nests a list.
 
-    Everything lives in plain files you can open anywhere — point Settings at \
-    an Obsidian vault and these become Markdown.
+    Notes are plain Markdown files, so Obsidian opens them. \
+    Check for Updates is in the menu bar menu.
     """
     }
 
