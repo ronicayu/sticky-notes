@@ -89,6 +89,37 @@ import XCTest
         XCTAssertEqual(Set(desk.windowControllers.keys), [first.id])
     }
 
+    // MARK: - Capture focus
+
+    private func assertCaretIsInTheBody(of id: UUID, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let controller = desk.windowControllers[id], let window = controller.window else {
+            return XCTFail("no window for the new note", file: file, line: line)
+        }
+        XCTAssertTrue(window.firstResponder === controller.textView, message, file: file, line: line)
+    }
+
+    func testANewEmptyNoteStartsWithTheCaretInTheBody() {
+        desk.newNote()
+        let id = desk.windowControllers.keys.first
+        XCTAssertNotNil(id)
+        assertCaretIsInTheBody(of: id!, "an empty note must take typing, not a title")
+    }
+
+    func testANoteMadeWithOnlyATitleStartsInTheBodyAndKeepsTheTitleEditable() throws {
+        let id = desk.makeNote(title: "Groceries")
+        assertCaretIsInTheBody(of: id, "a note made from a search starts in the body")
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertEqual(controller.titleField.stringValue, "Groceries")
+        XCTAssertTrue(controller.titleField.isEditable)
+    }
+
+    func testANoteMadeWithTextPutsTheCaretAfterTheText() throws {
+        let id = desk.makeNote(text: "clipped words")
+        assertCaretIsInTheBody(of: id, "text arrived from outside")
+        let controller = try XCTUnwrap(desk.windowControllers[id])
+        XCTAssertEqual(controller.textView.selectedRange(), NSRange(location: 13, length: 0))
+    }
+
     // MARK: - Visibility
 
     func testHideAllHidesEveryNoteAndShowingThemAgainBringsThemBack() {

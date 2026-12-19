@@ -359,14 +359,9 @@ import AppKit
         // save, so a quit flush tries again and, failing that, makes a recovery file.
         if !written { windowControllers[note.id]?.requestSave() }
 
-        // An empty note starts in the title — that's where the user should be
-        // naming the thing. One that arrived with text starts in the body,
-        // after what's already there.
-        if text.isEmpty {
-            windowControllers[note.id]?.focusTitle()
-        } else {
-            windowControllers[note.id]?.focusBodyEnd()
-        }
+        // The caret goes after whatever is already in the body. The title stays
+        // optional: a person who wants one clicks it or presses Up on the first line.
+        windowControllers[note.id]?.focusBodyEnd()
         return note.id
     }
 
