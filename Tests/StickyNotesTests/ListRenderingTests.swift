@@ -149,4 +149,55 @@ import XCTest
         editor.restyle()
         XCTAssertNotNil(editor.textStorage.attribute(.mdIndent, at: 4, effectiveRange: nil))
     }
+
+    func testTheIndentOfAContinuationLineIsHiddenSoItSitsUnderTheItemText() throws {
+        let editor = makeEditor("- item\n  cont\n1. one\n   more\n- [ ] task\n      wrapped\n\t- nested\n\t  tail")
+        let layout = try XCTUnwrap(editor.textView.layoutManager)
+        layout.ensureGlyphs(forCharacterRange: NSRange(location: 0, length: editor.textStorage.length))
+        for (item, continuation) in [("item", "cont"), ("one", "more"), ("task", "wrapped"), ("nested", "tail")] {
+            let itemAt = location(of: item, in: editor)
+            let contAt = location(of: continuation, in: editor)
+            XCTAssertNotNil(editor.textStorage.attribute(.mdIndent, at: contAt - 1, effectiveRange: nil), continuation)
+            XCTAssertNotNil(editor.textStorage.attribute(.mdAtomic, at: contAt - 1, effectiveRange: nil), continuation)
+            let itemX = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: itemAt)).x
+                + layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: itemAt), effectiveRange: nil).minX
+            let contX = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: contAt)).x
+                + layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: contAt), effectiveRange: nil).minX
+            XCTAssertEqual(contX, itemX, accuracy: 0.5, "\(continuation) does not sit under \(item)")
+        }
+    }
+
+    func testASelectionEndsAtTheEdgeOfTheMarkerItReaches() {
+        let editor = makeEditor("- a\n    - nested")
+        let marker = location(of: "- nested", in: editor)
+        let start = marker + 2
+        // Shift-Left from the start of the text takes in the space after the marker.
+        let selected = editor.textView(
+            editor.textView, willChangeSelectionFromCharacterRange: NSRange(location: start, length: 0),
+            toCharacterRange: NSRange(location: start - 1, length: 1))
+        XCTAssertEqual(selected, NSRange(location: marker, length: 2))
+        // Shift-Right from the start of the line goes through the indent in one step.
+        let indent = location(of: "    ", in: editor)
+        let forward = editor.textView(
+            editor.textView, willChangeSelectionFromCharacterRange: NSRange(location: indent, length: 0),
+            toCharacterRange: NSRange(location: indent, length: 2))
+        XCTAssertEqual(forward, NSRange(location: indent, length: 4))
+    }
+
+    func testAHiddenIndentTakesNoRoomSoTheMarkerSitsAtTheDepthIndent() throws {
+        for unit in ["\t", "  ", "    "] {
+            let editor = makeEditor("- a\n\(unit)- nested\n\(unit)\(unit)- deep")
+            let layout = try XCTUnwrap(editor.textView.layoutManager)
+            layout.ensureGlyphs(forCharacterRange: NSRange(location: 0, length: editor.textStorage.length))
+            func x(of needle: String) -> CGFloat {
+                let glyph = layout.glyphIndexForCharacter(at: location(of: needle, in: editor))
+                return layout.location(forGlyphAt: glyph).x + layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX
+            }
+            let padding = editor.textView.textContainer?.lineFragmentPadding ?? 0
+            XCTAssertEqual(x(of: "- nested"), padding + MarkdownStyler.listIndentPerDepth, accuracy: 0.5, unit.debugDescription)
+            XCTAssertEqual(x(of: "- deep"), padding + 2 * MarkdownStyler.listIndentPerDepth, accuracy: 0.5, unit.debugDescription)
+            let style = try XCTUnwrap(style(editor, at: location(of: "nested", in: editor)))
+            XCTAssertEqual(x(of: "nested"), padding + style.headIndent, accuracy: 0.5, unit.debugDescription)
+        }
+    }
 }

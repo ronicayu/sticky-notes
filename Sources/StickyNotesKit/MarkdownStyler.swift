@@ -296,6 +296,10 @@ enum MarkdownStyler {
             if line.isContinuation, line.kind == .paragraph, let parent = line.parent, let hanging = contentIndent[parent] {
                 if !plain {
                     storage.addAttribute(.paragraphStyle, value: style(first: hanging, hanging: hanging), range: line.fullRange)
+                    if line.indent.length > 0 {
+                        storage.addAttribute(.mdIndent, value: true, range: line.indent)
+                        storage.addAttribute(.mdAtomic, value: 1, range: line.indent)
+                    }
                 }
                 continue
             }
@@ -815,7 +819,10 @@ final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
             let charIndex = charIndexes[i]
             if charIndex < storage.length {
                 let attributes = storage.attributes(at: charIndex, effectiveRange: nil)
-                if attributes[.mdHidden] != nil || attributes[.mdIndent] != nil {
+                if attributes[.mdIndent] != nil {
+                    prop = .controlCharacter
+                    modified = true
+                } else if attributes[.mdHidden] != nil {
                     prop = .null
                     modified = true
                 } else if attributes[.mdBullet] != nil {
@@ -846,5 +853,16 @@ final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
             }
         }
         return glyphRange.length
+    }
+
+    /// A hidden indent takes no room, so the item sits at the indent its paragraph asks for.
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldUse action: NSLayoutManager.ControlCharacterAction,
+        forControlCharacterAt charIndex: Int
+    ) -> NSLayoutManager.ControlCharacterAction {
+        guard let storage = layoutManager.textStorage, charIndex < storage.length,
+              storage.attribute(.mdIndent, at: charIndex, effectiveRange: nil) != nil else { return action }
+        return .zeroAdvancement
     }
 }
