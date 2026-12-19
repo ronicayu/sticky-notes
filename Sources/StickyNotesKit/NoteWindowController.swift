@@ -98,7 +98,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     let titleField: FlushLeftTextField            // editable; visible expanded
     private let titleLabel: CenteredTitleLabel    // read-only; visible collapsed
     private let dateLabel: NSTextField
-    private let footerView: NSView
+    let footerView: NSView
     private let labelButton: NSButton
     private let labelStack: NSStackView
     /// Container that holds titleField + scrollView + footer. We collapse the
@@ -125,6 +125,15 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     private var preCollapseHeight: CGFloat
     private var isHovering = false
+    /// Whether the footer row is showing. It shows while the pointer is over the
+    /// note or the note is key.
+    private(set) var isFooterShown = false
+    /// The pending fit of the height to the text. One is enough for any number of
+    /// edits in the same run-loop turn.
+    private var autoHeightTask: ScheduledWork?
+    /// True while the person's own collapse or expand moves the window, which is
+    /// not a resize by hand.
+    private var isTogglingCollapse = false
 
     /// True when this note was never touched and holds nothing: the shape a
     /// mis-pressed ⌘⇧S leaves behind.
@@ -159,6 +168,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private static let bodyBottomGap: CGFloat = 2
     private static let footerHeight: CGFloat = chromeHitSize
     private static let footerBottomInset: CGFloat = 7
+    /// Room kept between a note that grew with its text and the edge of the screen.
+    static let autoHeightMargin: CGFloat = 40
     /// Lines of body text an expanded note always shows.
     private static let minimumBodyLines: CGFloat = 3
 
@@ -469,6 +480,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             self.noteDocument.setBody(text)
             self.refreshCollapsedTitle()
             self.updateDateLabel()
+            self.scheduleAutoHeight()
         }
         editor.onMoveUpFromFirstLine = { [weak self] in self?.focusTitle() }
         editor.labelProvider = { [weak store] in store?.allLabels() ?? [] }
@@ -599,6 +611,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         geometry.y = Double(frame.origin.y)
         if resized {
             geometry.width = Double(frame.size.width)
+            if !geometry.collapsed, isPlacedByPerson, !isTogglingCollapse {
+                geometry.sizedByHand = true
+            }
             if !geometry.collapsed {
                 geometry.height = Double(frame.size.height)
                 preCollapseHeight = frame.size.height
@@ -729,6 +744,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         for button in [archiveButton, expandButton, colorButton, pinButton, labelButton] {
             button.isHidden = geometry.collapsed
         }
+        setFooter(shown: shouldShow, animated: animated)
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = Appearance.animationDuration(0.16)
@@ -747,6 +763,97 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             resizeGrip.alphaValue = target
             labelButton.alphaValue = target
         }
+    }
+
+    /// The footer fades in and out in the space it always has, so the text above
+    /// it never moves. While it is out it takes no clicks.
+    private func setFooter(shown: Bool, animated: Bool) {
+        isFooterShown = shown
+        let duration = animated ? motionDuration(0.16) : 0
+        if shown { footerView.isHidden = false }
+        guard duration > 0 else {
+            footerView.alphaValue = shown ? 1 : 0
+            footerView.isHidden = !shown
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            footerView.animator().alphaValue = shown ? 1 : 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self, !self.isFooterShown else { return }
+                self.footerView.isHidden = true
+            }
+        })
+    }
+
+    // MARK: - Height that follows the text
+
+    /// Whether the note still grows and shrinks with its text: until the person
+    /// resizes it by hand.
+    var followsText: Bool { !geometry.sizedByHand }
+
+    /// The height at which the whole text shows, below the cap and above the
+    /// minimum: the fixed parts of the layout plus the text and its insets.
+    var heightFittingText: CGFloat {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        var text = 3 * MarkdownStyler.bodyLineHeight()
+        if let manager = textView.layoutManager, let container = textView.textContainer {
+            manager.ensureLayout(for: container)
+            text = manager.usedRect(for: container).height
+        }
+        let body = text + 2 * MarkdownEditorController.Options.note.verticalInset
+        let wanted = NoteWindowController.chromeHeight + NoteWindowController.titleRowHeight(for: NoteWindowController.titleExpandedFont)
+            + NoteWindowController.bodyTopGap + body + NoteWindowController.bodyBottomGap
+            + NoteWindowController.footerHeight + NoteWindowController.footerBottomInset
+        return min(max(wanted, NoteWindowController.minimumExpandedHeight), autoHeightCap)
+    }
+
+    /// The tallest the note may grow: the visible height of its screen less a
+    /// margin, and never below its own top edge's room.
+    private var autoHeightCap: CGFloat {
+        let minimum = NoteWindowController.minimumExpandedHeight
+        guard let window = window else { return minimum }
+        let screens = visibleScreenFrames()
+        let frame = window.frame
+        let screen = screens.max { overlap($0, frame) < overlap($1, frame) }
+        guard let visible = screen else { return minimum }
+        let cap = min(visible.height - NoteWindowController.autoHeightMargin, frame.maxY - visible.minY)
+        return max(minimum, cap)
+    }
+
+    private func overlap(_ a: NSRect, _ b: NSRect) -> CGFloat {
+        let shared = a.intersection(b)
+        return shared.isNull ? 0 : shared.width * shared.height
+    }
+
+    /// Ask for the height to be fitted to the text. Any number of edits within a
+    /// run-loop turn make one resize.
+    private func scheduleAutoHeight() {
+        guard followsText, !geometry.collapsed, autoHeightTask == nil else { return }
+        autoHeightTask = scheduler.schedule(after: 0) { [weak self] in
+            self?.autoHeightTask = nil
+            self?.fitHeightToText()
+        }
+    }
+
+    /// Resize now so the text fits, keeping the top edge where it is. The layout
+    /// is told; the note file is not.
+    func fitHeightToText() {
+        guard let window = window, followsText, !geometry.collapsed, standInFrame == nil,
+              !isFadingOut, !noteDocument.isClosed, layoutFitsScreens else { return }
+        let height = ceil(heightFittingText)
+        var frame = window.frame
+        guard abs(frame.height - height) >= 0.5 else { return }
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        isPlacingItself = true
+        window.setFrame(frame, display: true, animate: false)
+        isPlacingItself = false
+        geometry.y = Double(window.frame.origin.y)
+        geometry.height = Double(window.frame.height)
+        preCollapseHeight = window.frame.height
+        layoutStore.set(geometry, for: note.id)
     }
 
     // MARK: - Actions
@@ -977,6 +1084,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         titleHeightConstraint.constant = NoteWindowController.titleRowHeight(for: font)
         editor.applyTextSize()
         applyMinimumHeight(collapsed: geometry.collapsed)
+        scheduleAutoHeight()
     }
 
     static func colorSwatch(for color: NoteColor) -> NSImage {
@@ -1172,6 +1280,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// screen: the person asked for the toggle, the system did not move the note.
     private func setFrameAsToggled(_ frame: NSRect) {
         guard let window = window else { return }
+        isTogglingCollapse = true
+        defer { isTogglingCollapse = false }
         if standInFrame != nil {
             isPlacingItself = true
             window.setFrame(frame, display: true, animate: !Appearance.reduceMotion)
@@ -1301,6 +1411,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             setFrameAsToggled(frame)
             window.initialFirstResponder = textView
             window.makeFirstResponder(textView)
+            scheduleAutoHeight()
         }
         updateExpandButtonIcon()
         updateButtonAccessibility()
@@ -1350,6 +1461,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             refreshCollapsedTitle()
             editor.replaceText(note.content)
             updateDateLabel(editedNow: false)
+            scheduleAutoHeight()
         }
     }
 

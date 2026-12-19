@@ -16,10 +16,13 @@ struct NoteLayout: Codable, Equatable {
     /// Drawn at about three quarters opacity until the pointer or the keyboard
     /// is on it.
     var translucent: Bool
+    /// The person has resized this note themselves, so it no longer follows its
+    /// text. A note starts out growing and shrinking with what is written in it.
+    var sizedByHand: Bool
 
     init(
         x: Double, y: Double, width: Double, height: Double, collapsed: Bool = false,
-        level: NoteFloatLevel? = nil, translucent: Bool = false
+        level: NoteFloatLevel? = nil, translucent: Bool = false, sizedByHand: Bool = false
     ) {
         self.x = x
         self.y = y
@@ -28,6 +31,7 @@ struct NoteLayout: Codable, Equatable {
         self.collapsed = collapsed
         self.level = level
         self.translucent = translucent
+        self.sizedByHand = sizedByHand
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +43,7 @@ struct NoteLayout: Codable, Equatable {
         collapsed = try c.decode(Bool.self, forKey: .collapsed)
         level = try? c.decode(NoteFloatLevel.self, forKey: .level)
         translucent = (try? c.decode(Bool.self, forKey: .translucent)) ?? false
+        sizedByHand = (try? c.decode(Bool.self, forKey: .sizedByHand)) ?? false
     }
 
     init(frame: CGRect, collapsed: Bool = false) {
