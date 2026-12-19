@@ -259,6 +259,9 @@ import AppKit
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
             activateApp()
+            // The system may decline to activate the app, and then the window
+            // never becomes key to lift itself out of the faded-away state.
+            controller.refreshAlpha()
         } else {
             // Launch and sync-induced presentation: float the window in without
             // yanking focus from whatever the user is doing. It never becomes
