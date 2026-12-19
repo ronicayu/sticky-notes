@@ -40,12 +40,12 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         (1...count).map { "line \($0)" }.joined(separator: "\n")
     }
 
-    private func makeNote(text: String = "short", top: CGFloat = 800, height: CGFloat = 200) -> NoteWindowController {
+    private func makeNote(text: String = "short", top: CGFloat = 800, height: CGFloat = 200, x: Double = 100) -> NoteWindowController {
         var note = Note.makeNew(frame: .zero, now: clock.now())
         note.title = "Fit"
         note.content = text
         store.save(note)
-        layout.set(NoteLayout(x: 100, y: Double(top - height), width: 280, height: Double(height)), for: note.id)
+        layout.set(NoteLayout(x: x, y: Double(top - height), width: 280, height: Double(height)), for: note.id)
         let controller = NoteWindowController(
             note: note, store: store, layout: layout, clock: clock, scheduler: scheduler, onClosed: { _ in }
         )
@@ -82,24 +82,32 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         XCTAssertFalse(layout.layout(for: controller.noteId)?.sizedByHand ?? true)
     }
 
-    func testANoteShrinksBackButNeverBelowItsMinimum() throws {
+    func testANoteShrinksBackButNeverBelowTheHeightANewNoteOpensAt() throws {
         let controller = makeNote(text: lines(20), top: 800, height: 600)
         let window = try XCTUnwrap(controller.window)
         replaceAll(controller, with: "one line")
         scheduler.advance(by: 0)
 
-        XCTAssertEqual(window.frame.height, minimum)
+        XCTAssertEqual(window.frame.height, NotePlacement.defaultSize.height)
+        XCTAssertGreaterThanOrEqual(window.frame.height, minimum)
         XCTAssertEqual(window.frame.maxY, 800 as CGFloat)
     }
 
-    func testANoteStopsAtTheVisibleScreenHeightLessAMargin() throws {
+    func testANewNoteDoesNotShrinkWhenItsFirstCharacterIsTyped() throws {
+        let controller = makeNote(text: "", top: 800, height: 200)
+        let window = try XCTUnwrap(controller.window)
+        type("a", into: controller)
+        scheduler.advance(by: 0)
+        XCTAssertEqual(window.frame.height, 200 as CGFloat)
+    }
+
+    func testANoteStopsAtSixtyPercentOfTheVisibleScreenHeight() throws {
         let controller = makeNote(top: 880)
         let window = try XCTUnwrap(controller.window)
         type("\n" + lines(200), into: controller)
         scheduler.advance(by: 0)
 
-        let cap = screen.height - NoteWindowController.autoHeightMargin
-        XCTAssertEqual(window.frame.height, cap)
+        XCTAssertEqual(window.frame.height, screen.height * 0.6)
         XCTAssertEqual(window.frame.maxY, 880 as CGFloat)
     }
 
@@ -146,6 +154,50 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         XCTAssertEqual(window.frame.height, frame.height)
     }
 
+    func testMovingOrArrangingANoteOnAStandInFrameIsNotAResizeByHand() throws {
+        let controller = makeNote(x: 5000)
+        let window = try XCTUnwrap(controller.window)
+        controller.isPersonDraggingOrResizing = { true }
+
+        window.setFrameOrigin(NSPoint(x: 300, y: 300))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: window))
+        XCTAssertTrue(controller.followsText, "a move was taken for a resize")
+
+        controller.setArrangedFrame(NSRect(x: 50, y: 50, width: 280, height: 200), animated: false)
+        XCTAssertTrue(controller.followsText, "Arrange was taken for a resize")
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.sizedByHand, false)
+    }
+
+    func testAnotherMouseButtonBeingDownIsNotAResizeByHand() throws {
+        let controller = makeNote()
+        let window = try XCTUnwrap(controller.window)
+        controller.isPersonDraggingOrResizing = nil
+        var frame = window.frame
+        frame.size.height += 30
+        window.setFrame(frame, display: false)
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+        XCTAssertTrue(controller.followsText, "a resize outside a live resize was taken for the person's")
+    }
+
+    func testFitToTextFollowsTheTextAgainAfterAResizeByHand() throws {
+        let controller = makeNote(text: lines(20), top: 800, height: 600)
+        let window = try XCTUnwrap(controller.window)
+        controller.isPersonDraggingOrResizing = { true }
+        var frame = window.frame
+        frame.size.height = 700
+        frame.origin.y = 800 - 700
+        window.setFrame(frame, display: false)
+        controller.isPersonDraggingOrResizing = nil
+        XCTAssertFalse(controller.followsText)
+
+        controller.fitToText()
+
+        XCTAssertTrue(controller.followsText)
+        XCTAssertEqual(window.frame.height, ceil(controller.heightFittingText))
+        XCTAssertEqual(window.frame.maxY, 800 as CGFloat)
+        XCTAssertEqual(layout.layout(for: controller.noteId)?.sizedByHand, false)
+    }
+
     func testCollapsingAndExpandingIsNotAResizeByHand() throws {
         let controller = makeNote()
         controller.isPersonDraggingOrResizing = { true }
@@ -178,10 +230,32 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         XCTAssertFalse(text.contains("sized"))
     }
 
-    func testALayoutWrittenBeforeTheFlagExistedReadsAsFollowingTheText() throws {
-        let data = Data(#"{"x":1,"y":2,"width":240,"height":200,"collapsed":false}"#.utf8)
+    func testALayoutWrittenBeforeTheFlagExistedReadsAsSizedByHand() throws {
+        let data = Data(#"{"x":1,"y":2,"width":240,"height":420,"collapsed":false}"#.utf8)
         let decoded = try JSONDecoder().decode(NoteLayout.self, from: data)
-        XCTAssertFalse(decoded.sizedByHand)
+        XCTAssertTrue(decoded.sizedByHand)
+    }
+
+    func testANoteSizedBeforeThisReleaseKeepsItsHeightWhenTyped() throws {
+        var note = Note.makeNew(frame: .zero, now: clock.now())
+        note.content = "one line"
+        store.save(note)
+        let old = try JSONDecoder().decode(
+            NoteLayout.self, from: Data(#"{"x":100,"y":380,"width":280,"height":420,"collapsed":false}"#.utf8)
+        )
+        layout.set(old, for: note.id)
+        let controller = NoteWindowController(
+            note: note, store: store, layout: layout, clock: clock, scheduler: scheduler, onClosed: { _ in }
+        )
+        controller.visibleScreenFrames = { [screen] in [screen] }
+        controllers.append(controller)
+        type("!", into: controller)
+        scheduler.advance(by: 0)
+        XCTAssertEqual(controller.window?.frame.height, 420 as CGFloat)
+    }
+
+    func testANewLayoutFollowsTheText() throws {
+        XCTAssertTrue(makeNote().followsText)
     }
 
     // MARK: - Footer

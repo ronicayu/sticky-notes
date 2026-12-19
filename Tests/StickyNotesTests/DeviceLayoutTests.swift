@@ -364,7 +364,7 @@ import XCTest
 
         _ = open(note, layout: layout, placing: { _ in XCTFail("placed a note the file placed"); return .zero })
 
-        XCTAssertEqual(layout.layout(for: legacyId), NoteLayout(x: 50, y: 140, width: 260, height: 210, collapsed: true, level: .floating))
+        XCTAssertEqual(layout.layout(for: legacyId), NoteLayout(x: 50, y: 140, width: 260, height: 210, collapsed: true, level: .floating, sizedByHand: true))
 
         // The seed is used once: a later change of the old keys is not read again.
         var changed = note

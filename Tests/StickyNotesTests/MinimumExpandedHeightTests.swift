@@ -49,7 +49,7 @@ import XCTest
         note.title = "Small"
         store.save(note)
         layout.set(
-            NoteLayout(x: 100, y: 300, width: 240, height: storedHeight, collapsed: collapsed),
+            NoteLayout(x: 100, y: 300, width: 240, height: storedHeight, collapsed: collapsed, sizedByHand: true),
             for: note.id
         )
         let controller = NoteWindowController(

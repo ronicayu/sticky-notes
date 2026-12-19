@@ -141,6 +141,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// How many animations of the window's frame are running. Their frames on the
     /// way are not places the person chose; the end frame is recorded up front.
     private var frameAnimationDepth = 0
+    /// An edit came while the window was moving; the fit waits for the end of it.
+    private var fitWhenAnimationEnds = false
     /// True from the start of a fade-out for hiding until the window is ordered out.
     private var isHiding = false
     private var visibilityGeneration = 0
@@ -499,6 +501,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             self?.dragZoneDidEndDrag(suppressSnapping: false)
         }
         applyWindowPlacement()
+        window.onOrderFront = { [weak self] in self?.cancelPendingHide() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applyAppearanceColors),
@@ -579,7 +582,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let layout: NoteLayout
         if let legacy = note.legacyPlacement {
             layout = NoteLayout(
-                x: legacy.x, y: legacy.y, width: note.width, height: note.height, collapsed: legacy.collapsed
+                x: legacy.x, y: legacy.y, width: note.width, height: note.height, collapsed: legacy.collapsed,
+                sizedByHand: true
             )
         } else {
             layout = NoteLayout(frame: placing(CGSize(width: note.width, height: note.height)))
@@ -603,6 +607,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// of the note writes. The note file is not touched.
     private func recordFrame(_ frame: NSRect, resized: Bool) {
         guard !isFadingOut, !isPlacingItself, frameAnimationDepth == 0 else { return }
+        let resizedByCaller = resized
         var resized = resized
         if standInFrame != nil || !layoutFitsScreens {
             if let shown = standInFrame, NoteWindowController.isSame(frame, shown) { return }
@@ -621,7 +626,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         geometry.y = Double(frame.origin.y)
         if resized {
             geometry.width = Double(frame.size.width)
-            if !geometry.collapsed, isPlacedByPerson, !isTogglingCollapse {
+            if resizedByCaller, !geometry.collapsed, !isTogglingCollapse, isResizedByHand {
                 geometry.sizedByHand = true
             }
             if !geometry.collapsed {
@@ -802,8 +807,16 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// resizes it by hand.
     var followsText: Bool { !geometry.sizedByHand }
 
-    /// The height at which the whole text shows, below the cap and above the
-    /// minimum: the fixed parts of the layout plus the text and its insets.
+    /// The least a note that follows its text shrinks to: the height a new note opens at.
+    static var autoHeightFloor: CGFloat {
+        max(minimumExpandedHeight, NotePlacement.defaultSize.height)
+    }
+
+    /// The most of the visible screen height a note may grow to.
+    static let autoHeightShare: CGFloat = 0.6
+
+    /// The height at which the whole text shows, between the floor and the cap: the
+    /// fixed parts of the layout plus the text, its insets and the find bar.
     var heightFittingText: CGFloat {
         window?.contentView?.layoutSubtreeIfNeeded()
         var text = 3 * MarkdownStyler.bodyLineHeight()
@@ -812,23 +825,21 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             text = manager.usedRect(for: container).height
         }
         let body = text + 2 * MarkdownEditorController.Options.note.verticalInset
+        let findBar = scrollView.isFindBarVisible ? (scrollView.findBarView?.frame.height ?? 0) : 0
         let wanted = NoteWindowController.chromeHeight + NoteWindowController.titleRowHeight(for: NoteWindowController.titleExpandedFont)
-            + NoteWindowController.bodyTopGap + body + NoteWindowController.bodyBottomGap
+            + NoteWindowController.bodyTopGap + body + findBar + NoteWindowController.bodyBottomGap
             + NoteWindowController.footerHeight + NoteWindowController.footerBottomInset
-        return min(max(wanted, NoteWindowController.minimumExpandedHeight), autoHeightCap)
+        return min(max(wanted, NoteWindowController.autoHeightFloor), autoHeightCap)
     }
 
-    /// The tallest the note may grow: the visible height of its screen less a
-    /// margin, and never below its own top edge's room.
+    /// The tallest the note may grow: a share of the visible height of its screen,
+    /// and no further than its top edge leaves room for.
     private var autoHeightCap: CGFloat {
-        let minimum = NoteWindowController.minimumExpandedHeight
-        guard let window = window else { return minimum }
-        let screens = visibleScreenFrames()
-        let frame = window.frame
-        let screen = screens.max { overlap($0, frame) < overlap($1, frame) }
-        guard let visible = screen else { return minimum }
-        let cap = min(visible.height - NoteWindowController.autoHeightMargin, frame.maxY - visible.minY)
-        return max(minimum, cap)
+        let floor = NoteWindowController.autoHeightFloor
+        let frame = standInFrame ?? layoutFrame
+        let screen = visibleScreenFrames().max { overlap($0, frame) < overlap($1, frame) }
+        guard let visible = screen else { return floor }
+        return max(floor, min(visible.height * NoteWindowController.autoHeightShare, frame.maxY - visible.minY))
     }
 
     private func overlap(_ a: NSRect, _ b: NSRect) -> CGFloat {
@@ -847,9 +858,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     /// Resize now so the text fits, keeping the top edge where it is. The layout
-    /// is told; the note file is not.
+    /// is told; the note file is not. While the window is moving, the fit waits.
     func fitHeightToText() {
-        guard let window = window, followsText, !geometry.collapsed, standInFrame == nil,
+        guard followsText, !geometry.collapsed else { return }
+        guard frameAnimationDepth == 0 else {
+            fitWhenAnimationEnds = true
+            return
+        }
+        guard let window = window, standInFrame == nil,
               !isFadingOut, !noteDocument.isClosed, layoutFitsScreens else { return }
         let height = ceil(heightFittingText)
         var frame = window.frame
@@ -863,6 +879,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         geometry.height = Double(window.frame.height)
         preCollapseHeight = window.frame.height
         layoutStore.set(geometry, for: note.id)
+    }
+
+    /// Follow the text again after a resize by hand, and fit to it now.
+    func fitToText() {
+        guard !geometry.collapsed else { return }
+        geometry.sizedByHand = false
+        layoutStore.set(geometry, for: note.id)
+        fitHeightToText()
     }
 
     // MARK: - Actions
@@ -1166,19 +1190,28 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             return
         }
         frameAnimationDepth += 1
-        NSAnimationContext.runAnimationGroup { context in
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             window.animator().setFrame(frame, display: true)
-        }
-        _ = scheduler.schedule(after: duration) { [weak self] in
-            self?.frameAnimationDepth -= 1
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.frameAnimationDidEnd() }
+        })
     }
+
+    private func frameAnimationDidEnd() {
+        frameAnimationDepth = max(0, frameAnimationDepth - 1)
+        guard frameAnimationDepth == 0, fitWhenAnimationEnds else { return }
+        fitWhenAnimationEnds = false
+        scheduleAutoHeight()
+    }
+
+    /// True while the window eases to a new frame.
+    var isMoving: Bool { frameAnimationDepth > 0 }
 
     /// Current frame and whether the note is collapsed — the Arrange command
     /// needs both to lay notes out without resizing them.
-    var arrangementSize: NSSize { window?.frame.size ?? NSSize(width: geometry.width, height: geometry.height) }
+    var arrangementSize: NSSize { standInFrame?.size ?? layoutFrame.size }
 
     func windowDidMove(_ notification: Notification) {
         guard let frame = window?.frame else { return }
@@ -1207,6 +1240,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         noteDocument.blur()
     }
 
+    /// Something else ordered the window in while it was fading out: it stays.
+    private func cancelPendingHide() {
+        guard isHiding else { return }
+        isHiding = false
+        visibilityGeneration += 1
+        updateAlpha()
+    }
+
     /// Put the note on screen or take it off. A note that is on screen fades out
     /// before it is ordered out, and one that comes back fades up, unless the
     /// person asked for less motion. A later call settles an earlier one that has
@@ -1218,8 +1259,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let duration = motionDuration(NoteWindowController.visibilityDuration)
         if shown {
             if isHiding {
-                isHiding = false
-                updateAlpha()
+                cancelPendingHide()
                 return
             }
             guard !window.isVisible else { return }
@@ -1385,6 +1425,12 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             || isPersonDraggingOrResizing?() ?? (NSEvent.pressedMouseButtons != 0 || window?.inLiveResize == true)
     }
 
+    /// A resize that the person is making: dragging an edge or corner, or the
+    /// VoiceOver resize action. Another button held down is not one.
+    private var isResizedByHand: Bool {
+        personActionDepth > 0 || isPersonDraggingOrResizing?() ?? (window?.inLiveResize == true)
+    }
+
     private func asPerson(_ move: () -> Void) {
         personActionDepth += 1
         defer { personActionDepth -= 1 }
@@ -1441,11 +1487,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         guard let window = window else { return }
         // The bar and the note share their top edge, and the layout's origin is
         // the bottom edge: it moves by the height the body adds or takes away.
-        let bodyHeight = expandedHeight - NoteWindowController.collapsedHeight
+        let heightBefore = expandedHeight
+        let bodyHeight = heightBefore - NoteWindowController.collapsedHeight
         geometry.collapsed.toggle()
         geometry.y += Double(geometry.collapsed ? bodyHeight : -bodyHeight)
         layoutStore.set(geometry, for: note.id)
-        var frame = window.frame
+        // The window may be on its way from an earlier toggle: the layout says where
+        // it is going.
+        var frame = standInFrame != nil ? window.frame : layoutFrame
         applyMinimumHeight(collapsed: geometry.collapsed)
         if geometry.collapsed {
             // Commit any in-flight title edit, and take focus out of the hidden
@@ -1455,7 +1504,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                 window.makeFirstResponder(nil)
             }
             window.initialFirstResponder = nil
-            preCollapseHeight = frame.size.height
+            preCollapseHeight = heightBefore
             // Focus has left the body: an outside edit held back while the
             // person typed is folded in now, as it is when the window loses key.
             noteDocument.blur()
@@ -1482,8 +1531,18 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             backgroundView.layer?.cornerRadius = 12
             dragZoneHeightConstraint.constant = NoteWindowController.chromeHeight
 
-            let newHeight = max(preCollapseHeight, NoteWindowController.minimumExpandedHeight)
-            frame.origin.y -= newHeight - frame.size.height
+            // A note that follows its text opens at the height of its text now, so the
+            // window makes one move and the layout records the frame it ends in.
+            let newHeight = followsText
+                ? ceil(heightFittingText)
+                : max(preCollapseHeight, NoteWindowController.minimumExpandedHeight)
+            if standInFrame != nil {
+                frame.origin.y -= newHeight - frame.size.height
+            } else {
+                geometry.y += Double(heightBefore - newHeight)
+                geometry.height = Double(newHeight)
+                frame = layoutFrame
+            }
             frame.size.height = newHeight
             // A collapsed note dragged near the bottom edge would otherwise
             // expand straight off the screen, leaving only its title bar.
@@ -1491,7 +1550,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             setFrameAsToggled(frame)
             window.initialFirstResponder = textView
             window.makeFirstResponder(textView)
-            scheduleAutoHeight()
         }
         updateExpandButtonIcon()
         updateButtonAccessibility()

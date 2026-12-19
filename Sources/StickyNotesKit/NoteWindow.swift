@@ -8,6 +8,19 @@ final class NoteWindow: NSPanel {
     /// of bar to drag by.
     static let minimumWidth: CGFloat = 160
 
+    /// Called when something orders the window in, whoever it is.
+    var onOrderFront: (() -> Void)?
+
+    override func orderFront(_ sender: Any?) {
+        onOrderFront?()
+        super.orderFront(sender)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        onOrderFront?()
+        super.makeKeyAndOrderFront(sender)
+    }
+
     /// Don't let AppKit auto-fit the window when the display configuration
     /// changes (e.g. an external monitor is plugged in). The default
     /// implementation can resize a borderless+resizable window — including
