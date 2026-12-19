@@ -724,6 +724,30 @@ final class JSONMigrationTests: XCTestCase {
         XCTAssertEqual(try files("notes", ext: "md").count + files("archive", ext: "md").count, 2)
     }
 
+    /// A file of the same note, with other text, is already in the archive (a stale copy that came
+    /// back by sync): archiving over it would unlink the only copy of its text.
+    func testArchivingNeverReplacesAnArchivedFileOfTheSameNoteThatHoldsOtherText() throws {
+        let id = UUID()
+        let store = NoteStore(rootURL: root)
+        store.offMain = .inline
+        var note = makeNote("older text", id: id)
+        store.save(note)
+        store.archive(note)
+        note.content = "newer text"
+        let name = try XCTUnwrap(files("archive", ext: "md").first).lastPathComponent
+        try store.recoveryText(for: note).write(
+            to: root.appendingPathComponent("notes").appendingPathComponent(name), atomically: true, encoding: .utf8)
+        let relaunched = NoteStore(rootURL: root)
+        relaunched.offMain = .inline
+
+        relaunched.archive(try XCTUnwrap(relaunched.loadActive().first))
+
+        let texts = try files("archive", ext: "md").map { try String(contentsOf: $0, encoding: .utf8) }
+        XCTAssertEqual(texts.count, 2)
+        XCTAssertTrue(texts.contains { $0.contains("older text") })
+        XCTAssertTrue(texts.contains { $0.contains("newer text") })
+    }
+
     func testAFileThatMovesNeverReplacesAnotherNotesFileOfTheSameName() throws {
         let store = NoteStore(rootURL: root)
         store.offMain = .inline
