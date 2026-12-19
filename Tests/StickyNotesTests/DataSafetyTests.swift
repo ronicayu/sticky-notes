@@ -802,24 +802,24 @@ final class ConflictSweepTests: XCTestCase {
         XCTAssertTrue(content.contains("theirs"), "got \(content)")
     }
 
-    /// The record of what this process wrote is in memory only, so after a
-    /// relaunch nothing can be proved and every version is merged.
-    func testAnOldVersionIsMergedAfterARelaunch() throws {
+    /// A Mac whose record of its writes is gone has no authority over the file: it merges
+    /// nothing and leaves the versions, for the Mac that wrote the file.
+    func testAnOldVersionIsLeftAloneWhenTheRecordOfWritesIsGone() throws {
         var note = savedNote("teh cat\nsat down")
         let typo = try version(of: note, content: "teh cat\nsat down")
         note.content = "the cat\nsat down"
         note.updatedAt = Date()
         store.save(note)
 
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
         let relaunched = NoteStore(rootURL: root)
         relaunched.conflictVersionsProvider = { _ in [typo] }
         relaunched.otherVersionsRemover = { _ in }
 
-        XCTAssertEqual(relaunched.resolveConflicts(), 1)
+        XCTAssertEqual(relaunched.resolveConflicts(), 0)
 
         let content = try XCTUnwrap(relaunched.loadNote(id: note.id)).content
-        XCTAssertTrue(content.contains("teh cat"), "got \(content)")
+        XCTAssertFalse(content.contains("teh cat"), "got \(content)")
     }
 
     /// Mac B saved an older body again while Mac A had moved on, so the

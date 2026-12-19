@@ -537,11 +537,14 @@ private final class OnlyReader: @unchecked Sendable { var value: String? }
         store.save(note)
         let url = try file(of: note)
         markDataless(url)
-        let began = CFAbsoluteTimeGetCurrent()
+        // Reading a dataless file waits for its download; the wall clock of a loaded machine
+        // says nothing about that, so the test watches for the read itself.
+        var read: [URL] = []
+        store.willReadFile = { read.append($0) }
 
         let report = store.reconfigure(rootURL: root.appendingPathComponent("elsewhere", isDirectory: true))
 
-        XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - began, 1, "the switch waited")
+        XCTAssertFalse(read.contains { $0.lastPathComponent == url.lastPathComponent }, "the switch read a file that is not here")
         XCTAssertEqual(report.notReadable, 1, "counted as left for later")
         XCTAssertTrue(downloads.contains(url.lastPathComponent), "its download was not asked for")
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "the old root was changed")

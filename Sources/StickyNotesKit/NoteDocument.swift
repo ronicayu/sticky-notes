@@ -319,6 +319,9 @@ final class NoteDocument {
     func blur() -> Bool {
         guard pendingExternal != nil, !isClosed else { return true }
         mergePendingExternal()
+        // Taking in an outside version that the person did not touch is not an edit of
+        // theirs: writing it back would be a write from a Mac nobody typed on.
+        guard saveTask != nil || holdsTextNoFileHas || Set(buffer.labels) != Set(persistedLabels) else { return true }
         return persist()
     }
 

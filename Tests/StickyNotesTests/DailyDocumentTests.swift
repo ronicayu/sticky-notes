@@ -21,6 +21,7 @@ final class DailyDocumentTests: XCTestCase {
     private let day: TimeInterval = 86_400
 
     override func setUpWithError() throws {
+        WriteLineage.shared.reset()
         NoteStore.systemComputerName = "This Mac"
         isolated = IsolatedSettings()
         clock = ManualClock()
@@ -35,6 +36,7 @@ final class DailyDocumentTests: XCTestCase {
 
     override func tearDownWithError() throws {
         isolated.tearDown()
+        WriteLineage.shared.reset()
         try? FileManager.default.removeItem(at: vault)
     }
 
@@ -59,7 +61,16 @@ final class DailyDocumentTests: XCTestCase {
         try String(contentsOf: url(daysFromNow: days), encoding: .utf8)
     }
 
+    /// A file this Mac wrote: the lineage knows it, so this Mac has authority over its conflicts.
     private func write(_ body: String, daysFromNow days: Int = 0) throws {
+        try writeForeign(body, daysFromNow: days)
+        let file = try url(daysFromNow: days)
+        WriteLineage.shared.record(
+            body: body, at: clock.now(), bytes: Fingerprint(of: try Data(contentsOf: file)), for: NoteStore.lineageKey(file))
+    }
+
+    /// A file another Mac wrote: this Mac's lineage has never seen it.
+    private func writeForeign(_ body: String, daysFromNow days: Int = 0) throws {
         let file = try url(daysFromNow: days)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try body.write(to: file, atomically: true, encoding: .utf8)
@@ -927,7 +938,7 @@ final class DailyDocumentTests: XCTestCase {
         let older = try conflictVersion("a line\ntypo") { resolved += 1 }
         document.setBody("a line\nsecond line")
         scheduler.advance(by: 1)
-        try write("a line")
+        try writeForeign("a line")
 
         versions = [older]
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
@@ -983,20 +994,20 @@ final class DailyDocumentTests: XCTestCase {
         XCTAssertEqual(try text(), document.body)
     }
 
-    /// Once another writer's text has replaced the file, our newest save is no
-    /// longer what it holds, so an older save of ours may hold the only copy of
-    /// something and is merged.
-    func testAnOlderOwnSaveIsMergedOnceAnotherWriterHasReplacedTheFile() throws {
+    /// Once another writer's text has replaced the file, this Mac's lineage of it has ended and
+    /// the other Mac owns its conflicts: this Mac neither merges its older save nor resolves it.
+    func testAnOlderOwnSaveIsLeftAloneOnceAnotherWriterHasReplacedTheFile() throws {
         let document = DailyDocument(settings: settings, clock: clock, scheduler: scheduler)
         document.offMain = .inline
         var versions: [NoteStore.ConflictVersionHandle] = []
+        var resolved = 0
         document.conflictVersionsProvider = { _ in versions }
-        document.otherVersionsRemover = { _ in }
+        document.otherVersionsRemover = { _ in XCTFail("removed without authority") }
         document.load()
         document.setBody("morning notes\nlunch plan")
         scheduler.advance(by: 1)
-        let older = try conflictVersion("morning notes\nlunch plan")
-        try write("evening notes only")
+        let older = try conflictVersion("morning notes\nlunch plan") { resolved += 1 }
+        try writeForeign("evening notes only")
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
         document.storeDidChange()
 
@@ -1004,8 +1015,9 @@ final class DailyDocumentTests: XCTestCase {
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
         document.storeDidChange()
 
-        XCTAssertTrue(document.body.contains("evening notes only"), document.body)
-        XCTAssertTrue(document.body.contains("lunch plan"), document.body)
+        XCTAssertEqual(document.body, "evening notes only")
+        XCTAssertEqual(try text(), "evening notes only")
+        XCTAssertEqual(resolved, 0)
     }
 
     func testAnUnreadableDailyVersionIsLeftUnresolved() throws {
@@ -1225,7 +1237,7 @@ final class DailyDocumentTests: XCTestCase {
         scheduler.advance(by: 1)
         document.isEditing = { true }
         document.setBody("## Today\nline one\nline two")
-        try write("## Today")
+        try writeForeign("## Today")
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
         document.storeDidChange()
 
@@ -1255,7 +1267,7 @@ final class DailyDocumentTests: XCTestCase {
         let typo = try conflictVersion("## Today\nteh line")
         document.setBody("## Today\nthe line")
         scheduler.advance(by: 10)
-        try write("## Today")
+        try writeForeign("## Today")
 
         versions = [typo]
         clock.advance(by: DailyDocument.conflictCheckInterval + 1)
@@ -1263,5 +1275,243 @@ final class DailyDocumentTests: XCTestCase {
 
         XCTAssertEqual(try text(), "## Today\nthe line")
         XCTAssertEqual(document.body, "## Today\nthe line")
+    }
+
+    // MARK: - A Mac that did not write the file leaves it alone
+
+    private func modification(of file: URL) throws -> Date? {
+        try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+    }
+
+    /// A second Mac: its own lineage knows nothing of what the other one wrote.
+    private func makeOtherMac(conflicts: @escaping () -> [NoteStore.ConflictVersionHandle]) -> DailyDocument {
+        let document = DailyDocument(settings: settings, clock: clock, scheduler: scheduler, lineage: WriteLineage())
+        document.offMain = .inline
+        document.conflictVersionsProvider = { _ in conflicts() }
+        document.otherVersionsRemover = { _ in XCTFail("versions removed on a Mac without authority") }
+        return document
+    }
+
+    func testAMacThatDidNotWriteTheFileLeavesItsConflictVersionsAlone() throws {
+        try writeForeign("from the other Mac")
+        let file = try url()
+        let before = try Data(contentsOf: file)
+        let modified = try modification(of: file)
+        var resolved = 0
+        let version = try conflictVersion("from the laptop\nsecond line", computer: "Laptop") { resolved += 1 }
+        let document = makeOtherMac { [version] }
+
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+
+        XCTAssertEqual(document.body, "from the other Mac")
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(try modification(of: file), modified)
+        XCTAssertEqual(resolved, 0)
+    }
+
+    func testAMacThatDidNotWriteTheFileLeavesItsDuplicateAlone() throws {
+        try writeForeign("first line")
+        let file = try url()
+        let duplicate = file.deletingLastPathComponent()
+            .appendingPathComponent(file.deletingPathExtension().lastPathComponent + " 2.md")
+        try "first line\nadded on the other Mac".write(to: duplicate, atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: file)
+        let modified = try modification(of: file)
+        let document = makeOtherMac { [] }
+        document.load()
+
+        clock.advance(by: DailyDocument.duplicateSweepInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(try modification(of: file), modified)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: duplicate.path))
+    }
+
+    func testOpeningTheDailyNoteGivesNoAuthority() throws {
+        try writeForeign("from the other Mac")
+        let file = try url()
+        let before = try Data(contentsOf: file)
+        let version = try conflictVersion("from the laptop", computer: "Laptop")
+        let document = makeOtherMac { [version] }
+        document.load()
+
+        document.createTodaysFileIfMissing()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
+    /// Typing Monday's note on Mac B must not make B the owner of Tuesday's file.
+    func testTypingYesterdayGivesNoAuthorityOverTodaysConflict() throws {
+        let document = makeOtherMac { [] }
+        document.load()
+        document.setBody("typed on Monday")
+        scheduler.advance(by: NoteDocument.debounce + 1)
+        scheduler.advance(by: 1)
+        XCTAssertEqual(try text(), "typed on Monday")
+
+        // The app stays open; the other Mac types Tuesday's note, and a conflict version of it appears.
+        clock.advance(by: day)
+        try writeForeign("typed on Tuesday")
+        let tuesday = try url()
+        let before = try Data(contentsOf: tuesday)
+        let modified = try modification(of: tuesday)
+        var resolved = 0
+        let version = try conflictVersion("a Tuesday version", computer: "Laptop") { resolved += 1 }
+        var asked = 0
+        document.conflictVersionsProvider = { _ in asked += 1; return [version] }
+        guard case .rolled = document.rolloverIfNeeded(now: clock.now()) else { return XCTFail("the day did not move") }
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+
+        XCTAssertGreaterThan(asked, 0, "the sweep of Tuesday's file did not run")
+        XCTAssertTrue(document.hasOtherVersions, "the sweep ran and left the version")
+        XCTAssertEqual(try Data(contentsOf: tuesday), before)
+        XCTAssertEqual(try modification(of: tuesday), modified)
+        XCTAssertEqual(resolved, 0)
+    }
+
+    func testAVersionOfTheOtherMacWithThisMacsLastTextGivesNoAuthority() throws {
+        let lineage = WriteLineage()
+        let file = DailyFile(clock: clock, lineage: lineage)
+        let url = try url()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "rewritten on the laptop".write(to: url, atomically: true, encoding: .utf8)
+        file.url = url
+        file.computerName = "This Mac"
+        file.otherVersionsRemover = { _ in XCTFail("removed without authority") }
+        lineage.record(body: "last text of this Mac", at: clock.now(), for: NoteStore.lineageKey(url))
+        let other = try conflictVersion("last text of this Mac", computer: "The Laptop")
+        let own = try conflictVersion("last text of this Mac", computer: "This Mac")
+        file.otherVersionsRemover = { _ in }
+
+        XCTAssertEqual(file.resolveConflictsReporting([other]), .leftAlone)
+        XCTAssertNotEqual(file.resolveConflictsReporting([own]), .leftAlone)
+    }
+
+    func testASaveOfTheOtherMacThatHoldsThisMacsTextAgainGivesTheDailyNoteNoAuthority() throws {
+        let lineage = WriteLineage()
+        let file = DailyFile(clock: clock, lineage: lineage)
+        let url = try url()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "same text, other bytes".write(to: url, atomically: true, encoding: .utf8)
+        file.url = url
+        file.computerName = "This Mac"
+        file.otherVersionsRemover = { _ in XCTFail("removed without authority") }
+        lineage.record(
+            body: "same text, other bytes", at: clock.now(), bytes: Fingerprint(of: Data("what this Mac wrote".utf8)),
+            for: NoteStore.lineageKey(url))
+        let other = try conflictVersion("an older text", computer: "The Laptop")
+
+        XCTAssertEqual(file.resolveConflictsReporting([other]), .leftAlone)
+
+        lineage.record(
+            body: "same text, other bytes", at: clock.now(), bytes: Fingerprint(of: try Data(contentsOf: url)),
+            for: NoteStore.lineageKey(url))
+        file.otherVersionsRemover = { _ in }
+        XCTAssertNotEqual(file.resolveConflictsReporting([other]), .leftAlone)
+    }
+
+    func testTheDailyNoteShowsOtherVersionsAndTheCommandMergesThem() throws {
+        try writeForeign("from the other Mac")
+        var present = true
+        var resolved = 0
+        let version = try conflictVersion("from the laptop", computer: "Laptop") { resolved += 1; present = false }
+        let document = makeOtherMac { present ? [version] : [] }
+        document.otherVersionsRemover = { _ in present = false }
+        var changes = 0
+        document.otherVersionsDidChange = { changes += 1 }
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        scheduler.advance(by: 60)
+        XCTAssertTrue(document.hasOtherVersions)
+        XCTAssertEqual(resolved, 0)
+
+        document.mergeOtherVersions()
+
+        XCTAssertEqual(resolved, 1)
+        XCTAssertTrue(try text().contains("from the laptop"))
+        XCTAssertFalse(document.hasOtherVersions)
+        XCTAssertEqual(changes, 2, "the marker came and went once")
+    }
+
+    func testADailyCommandThatCouldNotWriteTheMergeKeepsTheMarkAndItsRetryIsTheCommandAgain() throws {
+        try writeForeign("from the other Mac")
+        var present = true
+        var resolved = 0
+        let version = try conflictVersion("from the laptop", computer: "Laptop") { resolved += 1; present = false }
+        let document = makeOtherMac { present ? [version] : [] }
+        document.otherVersionsRemover = { _ in present = false }
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        XCTAssertTrue(document.hasOtherVersions)
+        let folder = try url().deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        document.mergeOtherVersions()
+        XCTAssertTrue(document.hasOtherVersions, "the mark went although nothing was written")
+        XCTAssertEqual(resolved, 0)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        scheduler.advance(by: 4 * NoteDocument.retryDelay)
+
+        XCTAssertEqual(resolved, 1, "the retry was not the person's command")
+        XCTAssertFalse(document.hasOtherVersions)
+    }
+
+    func testTheDailyMarkerGoesWhenTheVersionsAreGone() throws {
+        try writeForeign("from the other Mac")
+        var present = true
+        let version = try conflictVersion("from the laptop", computer: "Laptop")
+        let document = makeOtherMac { present ? [version] : [] }
+        document.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+        XCTAssertTrue(document.hasOtherVersions)
+
+        present = false
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        document.storeDidChange()
+
+        XCTAssertFalse(document.hasOtherVersions)
+    }
+
+    func testAMacMergesAConflictOverItsOwnWriteAfterARelaunch() throws {
+        let lineageFile = vault.appendingPathComponent("lineage.json")
+        let first = WriteLineage()
+        first.useFile(lineageFile)
+        let document = DailyDocument(settings: settings, clock: clock, scheduler: scheduler, lineage: first)
+        document.offMain = .inline
+        document.load()
+        document.setBody("typed here")
+        scheduler.advance(by: NoteDocument.debounce + 1)
+        scheduler.advance(by: 1)
+        first.saveNow()
+
+        let relaunched = WriteLineage()
+        relaunched.useFile(lineageFile)
+        let version = try conflictVersion("from the laptop", computer: "Laptop")
+        let again = DailyDocument(settings: settings, clock: clock, scheduler: scheduler, lineage: relaunched)
+        again.offMain = .inline
+        again.conflictVersionsProvider = { _ in [version] }
+        again.otherVersionsRemover = { _ in }
+        again.load()
+        clock.advance(by: DailyDocument.conflictCheckInterval + 1)
+        again.storeDidChange()
+        scheduler.advance(by: 60)
+
+        let saved = try text()
+        XCTAssertTrue(saved.contains("typed here") && saved.contains("from the laptop"), saved)
     }
 }

@@ -318,7 +318,7 @@ import XCTest
         let other = NoteStore(rootURL: root, clock: clock)
         other.save(outside)
         // Obsidian's write is not one of this Mac's.
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
         defer { other.stopWatching() }
         controller.handleStoreChange()
         scheduler.advance(by: NoteDocument.debounce * 4)

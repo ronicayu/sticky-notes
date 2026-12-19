@@ -29,6 +29,10 @@ enum WelcomeNote {
         // Someone upgrading from an older build already has notes; dropping a
         // welcome note on their desk would be noise.
         guard store.loadActive().isEmpty, store.loadArchived().isEmpty else { return nil }
+        // A second Mac whose vault has not finished downloading lists no notes, yet the
+        // folders are not empty: a note written here would be a file the first Mac
+        // never made, in a vault it is typing in.
+        guard !store.holdsAnyFile() else { return nil }
 
         let note = Note(
             id: UUID(),

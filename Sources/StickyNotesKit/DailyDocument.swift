@@ -18,14 +18,17 @@ final class DailyFile: NoteRepository {
     /// Where the calls that mark versions resolved are made; see `OffMain`.
     var offMain: OffMain = .background
     private let clock: AppClock
+    /// The writes this Mac made; see `WriteLineage`.
+    let lineage: WriteLineage
     private let id = UUID()
     /// Which files are in iCloud and not on this Mac; such a file is never read.
     let dataless = DatalessGuard()
     /// This Mac's name as a conflict version's saving computer is compared with it.
     lazy var computerName: String? = NoteStore.systemComputerName
 
-    init(clock: AppClock) {
+    init(clock: AppClock, lineage: WriteLineage = .shared) {
         self.clock = clock
+        self.lineage = lineage
         dataless.now = { clock.now() }
     }
 
@@ -100,16 +103,16 @@ final class DailyFile: NoteRepository {
     }
 
     private func write(_ data: Data, to url: URL, asMerge: Bool = false) throws -> Fingerprint {
-        try Self.writeRecording(data, to: url, at: clock.now(), asMerge: asMerge)
+        try Self.writeRecording(data, to: url, at: clock.now(), asMerge: asMerge, lineage: lineage)
     }
 
     private static func writeRecording(
-        _ data: Data, to url: URL, at date: Date, asMerge: Bool = false
+        _ data: Data, to url: URL, at date: Date, asMerge: Bool = false, lineage: WriteLineage
     ) throws -> Fingerprint {
         try data.write(to: url, options: .atomic)
         OwnWriteLog.shared.record(url)
         let body = String(decoding: data, as: UTF8.self)
-        WriteLineage.record(body: body, at: date, merged: asMerge, for: NoteStore.lineageKey(url))
+        lineage.record(body: body, at: date, merged: asMerge, bytes: Fingerprint(of: data), for: NoteStore.lineageKey(url))
         return Fingerprint(of: data)
     }
 
@@ -123,20 +126,20 @@ final class DailyFile: NoteRepository {
     /// write (`asMerge: false`).
     static func replaceFile(
         at url: URL, with body: String, expecting expected: Fingerprint, at date: Date = Date(), asMerge: Bool = true,
-        dataless: DatalessGuard = DatalessGuard()
+        dataless: DatalessGuard = DatalessGuard(), lineage: WriteLineage = .shared
     ) -> Fingerprint? {
         guard case let .bytes(data) = dataless.read(url), Fingerprint(of: data) == expected else { return nil }
-        return try? writeRecording(Data(body.utf8), to: url, at: date, asMerge: asMerge)
+        return try? writeRecording(Data(body.utf8), to: url, at: date, asMerge: asMerge, lineage: lineage)
     }
 
     func isEarlierOwnBody(_ body: String, ofNote id: UUID) -> Bool {
         guard let url = url else { return false }
-        return WriteLineage.containsEarlierBody(body, for: NoteStore.lineageKey(url), countingMerges: true)
+        return lineage.containsEarlierBody(body, for: NoteStore.lineageKey(url), countingMerges: true)
     }
 
     func textAdopted(_ body: String, over previous: String?, ofNote id: UUID) {
         guard let url = url else { return }
-        WriteLineage.adopted(body, over: previous, for: NoteStore.lineageKey(url))
+        lineage.adopted(body, over: previous, for: NoteStore.lineageKey(url))
     }
 
     func loadNote(id: UUID, archived: Bool) -> Note? {
@@ -168,9 +171,13 @@ final class DailyFile: NoteRepository {
         case merged
         /// The merged text could not be written, so the versions are still there.
         case couldNotWrite
+        /// This Mac has no authority over the conflict: it wrote nothing and left the versions.
+        case leftAlone
     }
 
-    func resolveConflictsReporting(_ conflicts: [NoteStore.ConflictVersionHandle]) -> MergeOutcome {
+    func resolveConflictsReporting(
+        _ conflicts: [NoteStore.ConflictVersionHandle], userInitiated: Bool = false
+    ) -> MergeOutcome {
         guard let url = url, !conflicts.isEmpty else { return .unchanged }
         // Without the current file nothing can be judged, and resolving the
         // versions now would discard the only readable copies.
@@ -204,8 +211,23 @@ final class DailyFile: NoteRepository {
             }
         }
 
-        let history = WriteLineage.history(for: NoteStore.lineageKey(url))
+        let history = lineage.history(for: NoteStore.lineageKey(url))
         let thisComputer = computerName
+        let hasAuthority = userInitiated
+            || history.isNewest(bytes: Fingerprint(of: data))
+            || conflictNotes.contains {
+                // A save of the other Mac that holds the text of this Mac's last write is no proof
+                // that this Mac wrote it.
+                (history.isNewest(full: NoteStore.contentHash($0.note))
+                    && ($0.computer.map { WriteLineage.isSameComputer($0, thisComputer) } ?? true))
+                    || history.isOwnEarlierSave(
+                        full: NoteStore.contentHash($0.note), savedAt: $0.savedAt,
+                        computer: $0.computer, thisComputer: thisComputer)
+            }
+        guard hasAuthority else {
+            mergeLanded = false
+            return .leftAlone
+        }
         let handled = ConflictResolver.handlingStaleFile(
             current, newestBody: history.newestBody,
             isEarlierBody: { history.contains(body: NoteStore.contentHash(body: $0)) },
@@ -360,13 +382,14 @@ final class DailyDocument {
         settings: Settings,
         clock: AppClock,
         scheduler: Scheduler = MainScheduler(),
-        calendar: @escaping () -> Calendar = { .current }
+        calendar: @escaping () -> Calendar = { .current },
+        lineage: WriteLineage = .shared
     ) {
         self.settings = settings
         calendarProvider = calendar
         self.clock = clock
         self.scheduler = scheduler
-        file = DailyFile(clock: clock)
+        file = DailyFile(clock: clock, lineage: lineage)
         document = NoteDocument(note: file.note(body: ""), repository: file, scheduler: scheduler, clock: clock)
         day = calendar().startOfDay(for: clock.now())
         document.didApplyExternal = { [weak self] _ in self?.onBodyReplaced() }
@@ -406,6 +429,8 @@ final class DailyDocument {
         day = calendar.startOfDay(for: now)
         url = DailyNote.resolvedURL(for: day, settings: settings)
         file.url = url
+        setHasOtherVersions(false)
+        retryAsCommand = false
         // Before reading: a duplicate left by an earlier collision holds text
         // that belongs in the file about to be loaded.
         healDuplicates(now: now)
@@ -545,24 +570,54 @@ final class DailyDocument {
     /// first, so the merge is made with it: merged afterwards, a version that
     /// already holds the typing comes back as a second copy of it. If that write
     /// fails, or the merged text cannot be written, a retry is armed.
-    private func resolveConflictVersions(_ conflicts: [NoteStore.ConflictVersionHandle]) {
+    private func resolveConflictVersions(_ conflicts: [NoteStore.ConflictVersionHandle], userInitiated: Bool = false) {
         conflictRetry?.cancel()
         conflictRetry = nil
+        let command = userInitiated || retryAsCommand
+        retryAsCommand = false
         guard !conflicts.isEmpty else {
             conflictRetryAttempts = 0
+            setHasOtherVersions(false)
             return
         }
         guard flush() else {
+            retryAsCommand = command
             armConflictRetry()
             return
         }
-        if file.resolveConflictsReporting(conflicts) == .couldNotWrite {
+        let outcome = file.resolveConflictsReporting(conflicts, userInitiated: command)
+        setHasOtherVersions(outcome == .leftAlone || (command && outcome == .couldNotWrite))
+        if outcome == .couldNotWrite {
+            retryAsCommand = command
             armConflictRetry()
         } else {
             conflictRetryAttempts = 0
         }
         // Asked for after the folder's change was already taken in: the merge is a change too.
         adoptDiskState()
+    }
+
+    /// Conflict versions of today's file are there and this Mac may not merge them.
+    private(set) var hasOtherVersions = false
+    /// A merge the person asked for has to be tried again as one.
+    private var retryAsCommand = false
+    /// Called when `hasOtherVersions` changes.
+    var otherVersionsDidChange: () -> Void = {}
+
+    private func setHasOtherVersions(_ value: Bool) {
+        guard hasOtherVersions != value else { return }
+        hasOtherVersions = value
+        otherVersionsDidChange()
+    }
+
+    /// The person's command to merge today's other versions in: their action is the authority.
+    func mergeOtherVersions() {
+        guard let url = url else { return }
+        let provider = UncheckedSendable(file.conflictVersionsProvider)
+        offMain.ask({ UncheckedSendable(provider.value(url)) }) { [weak self] found in
+            guard let self, self.url == url else { return }
+            self.resolveConflictVersions(found.value, userInitiated: true)
+        }
     }
 
     /// A merge that waited on a write, or could not be written, is tried again
@@ -582,13 +637,19 @@ final class DailyDocument {
         lastDuplicateSweep = now
         let dataless = file.dataless
         let offMain = offMain
+        let lineage = file.lineage
         DailyNote.healDuplicates(
             in: url.deletingLastPathComponent(), now: now, dataless: dataless,
             // Moving a file to the Trash is a call to other processes: not on the main thread.
             dispose: { duplicate in
                 offMain.ask({ try? FileManager.default.trashItem(at: duplicate, resultingItemURL: nil) }, then: { _ in })
             },
-            write: { DailyFile.replaceFile(at: $0, with: $1, expecting: $2, at: now, dataless: dataless) != nil }
+            write: { DailyFile.replaceFile(at: $0, with: $1, expecting: $2, at: now, dataless: dataless, lineage: lineage) != nil },
+            allowed: { [lineage] originalURL, original, duplicate in
+                let history = lineage.history(for: NoteStore.lineageKey(originalURL))
+                return history.newest?.body == NoteStore.contentHash(body: original)
+                    || history.contains(body: NoteStore.contentHash(body: duplicate))
+            }
         )
     }
 
@@ -691,7 +752,7 @@ final class DailyDocument {
         if let onDisk {
             // Only over the blank file just read; if it changed since, take that in.
             guard let written = DailyFile.replaceFile(
-                at: url, with: templated, expecting: onDisk.fingerprint, at: clock.now(), asMerge: false
+                at: url, with: templated, expecting: onDisk.fingerprint, at: clock.now(), asMerge: false, lineage: file.lineage
             ) else {
                 storeDidChange()
                 return
