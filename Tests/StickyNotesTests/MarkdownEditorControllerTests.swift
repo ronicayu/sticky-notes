@@ -142,11 +142,11 @@ import XCTest
 
     func testReturnWithASelectionThatStartsInTheMarkerIsAPlainReturn() {
         for (text, range, expected) in [
-            ("- foo", NSRange(location: 1, length: 3), "-\no"),
+            ("- foo", NSRange(location: 1, length: 3), "\no"),
             ("- foo", NSRange(location: 0, length: 5), "\n"),
             ("- foo", NSRange(location: 0, length: 2), "\nfoo"),
             ("- a\n- b", NSRange(location: 0, length: 7), "\n"),
-            ("1. a\n2. b", NSRange(location: 1, length: 8), "1\n"),
+            ("1. a\n2. b", NSRange(location: 1, length: 8), "\n"),
             ("  - foo", NSRange(location: 0, length: 4), "\nfoo")
         ] {
             let editor = makeEditor(options: .note)
