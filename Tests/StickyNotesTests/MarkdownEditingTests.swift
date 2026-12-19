@@ -95,6 +95,8 @@ final class MarkdownEditingTests: XCTestCase {
 
     func testPlainLineBecomesAnUncheckedTask() {
         XCTAssertEqual(toggleCheckbox("buy milk|"), "- [ ] buy milk|")
+        XCTAssertEqual(toggleCheckbox("# Title|"), "# Title|", "a heading is not made a task")
+        XCTAssertEqual(toggleCheckbox("```\ncode|\n```"), "```\ncode|\n```", "nor is a line of code")
     }
 
     func testBulletBecomesAnUncheckedTask() {

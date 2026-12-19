@@ -46,6 +46,14 @@ import XCTest
         return view.performKeyEquivalent(with: event)
     }
 
+    func testTheKeysWorkWithCapsLockOn() throws {
+        let (editor, window) = editor("some words", selection: NSRange(location: 5, length: 5))
+
+        XCTAssertTrue(try press("B", [.command, .capsLock], in: window, to: editor.textView))
+
+        XCTAssertEqual(editor.textView.string, "some **words**")
+    }
+
     func testStrikethroughHeadingsAndTheTaskKeyChangeTheLine() throws {
         let (editor, window) = editor("some words", selection: NSRange(location: 5, length: 5))
 

@@ -46,7 +46,7 @@ enum EditorShortcuts {
     }
 
     static func command(for event: NSEvent) -> EditorCommand? {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function, .capsLock])
         let key = event.keyCode == 36 || event.keyCode == 76 ? "\r" : event.charactersIgnoringModifiers?.lowercased()
         guard let key = key else { return nil }
         return all.first { $0.key == key && $0.modifiers == modifiers }?.command

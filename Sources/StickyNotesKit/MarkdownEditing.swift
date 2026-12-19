@@ -163,6 +163,13 @@ enum MarkdownEditing {
         let blocks = MarkdownBlocks(ns, allowsFrontmatter: allowsFrontmatter)
         let line = blocks.lines[blocks.lineIndex(at: min(max(0, selection.location), ns.length))]
 
+        // A heading, a code line or a rule is not text that a task can be made of.
+        switch line.kind {
+        case .heading, .fence, .code, .rawBlock, .frontmatter, .rule, .tableRow:
+            return Edit(text: text, selection: selection)
+        default: break
+        }
+
         let replacement: NSRange
         let inserted: String
         if let box = line.checkbox {
