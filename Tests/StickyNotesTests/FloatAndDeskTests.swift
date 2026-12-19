@@ -370,6 +370,38 @@ import XCTest
         XCTAssertEqual(window.alphaValue, CGFloat(1))
     }
 
+    // MARK: - Non-activating panel prototype
+
+    func testNotePanelsActivateTheAppByDefault() throws {
+        defer { UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey) }
+        UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey)
+        XCTAssertFalse(NoteWindow.usesNonActivatingPanel)
+        let note = seed("P")
+        let desk = makeDesk()
+        desk.restoreActiveNotes()
+        let window = try window(desk, note)
+        XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(window.hidesOnDeactivate)
+        XCTAssertFalse(window.isFloatingPanel)
+        XCTAssertEqual(window.level, .floating)
+        XCTAssertTrue(window.canBecomeKey)
+    }
+
+    func testThePrototypeFlagGivesNotesAPanelThatDoesNotActivateTheApp() throws {
+        defer { UserDefaults.standard.removeObject(forKey: NoteWindow.nonActivatingDefaultsKey) }
+        UserDefaults.standard.set(true, forKey: NoteWindow.nonActivatingDefaultsKey)
+        let note = seed("P")
+        let desk = makeDesk()
+        desk.restoreActiveNotes()
+        let window = try window(desk, note)
+        XCTAssertTrue(window.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(window.hidesOnDeactivate)
+        XCTAssertTrue(window.canBecomeKey)
+        XCTAssertEqual(window.level, .floating)
+        try controller(desk, note).setFloatLevel(.desktop)
+        XCTAssertEqual(window.level, desktopLevel)
+    }
+
     // MARK: - No note file is written
 
     func testNoToggleWritesANoteFileOrChangesItsModificationDate() throws {

@@ -1,6 +1,6 @@
 import AppKit
 
-final class NoteWindow: NSWindow {
+final class NoteWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
@@ -98,13 +98,30 @@ final class NoteWindow: NSWindow {
         translucent && !engaged && Appearance.allowsFadedNotes ? translucentAlpha : 1
     }
 
-    init(contentRect: NSRect) {
+    /// Prototype, off by default, with no switch in the app: `defaults write` the
+    /// key to try it. A panel that does not activate the app lets a note take
+    /// typing without pulling the app you were in to the background. Whether
+    /// IME, Services and the find bar keep working there is not settled, so
+    /// nothing ships with it on.
+    static let nonActivatingDefaultsKey = "nonActivatingNotePanels"
+    static var usesNonActivatingPanel: Bool {
+        UserDefaults.standard.bool(forKey: nonActivatingDefaultsKey)
+    }
+
+    init(contentRect: NSRect, nonActivating: Bool = NoteWindow.usesNonActivatingPanel) {
+        var mask: NSWindow.StyleMask = [.borderless, .resizable]
+        if nonActivating { mask.insert(.nonactivatingPanel) }
         super.init(
             contentRect: contentRect,
-            styleMask: [.borderless, .resizable],
+            styleMask: mask,
             backing: .buffered,
             defer: false
         )
+        // A panel hides when the app is not active and floats by default; a note
+        // does neither on its own.
+        hidesOnDeactivate = false
+        isFloatingPanel = false
+        becomesKeyOnlyIfNeeded = false
         isMovableByWindowBackground = false
         level = .floating
         collectionBehavior = NoteWindow.collectionBehavior(for: .floating)

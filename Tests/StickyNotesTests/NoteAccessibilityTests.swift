@@ -230,10 +230,10 @@ import XCTest
 
     // MARK: - Chrome buttons
 
-    /// The colour menu also holds the float level, so the hover text names both.
-    func testTheColorButtonTooltipNamesTheFloatLevelToo() throws {
-        let color = try button(labelled: "Color and float level", in: try open())
-        XCTAssertEqual(color.toolTip, "Color and float level")
+    /// The colour menu holds only colours; the float level has its own pin button.
+    func testTheColorButtonTooltipNamesOnlyTheColor() throws {
+        let color = try button(labelled: "Color", in: try open())
+        XCTAssertEqual(color.toolTip, "Color")
     }
 
     func testTheChromeButtonsSayWhatTheyDoAndTheColorButtonSaysTheColor() throws {
@@ -244,7 +244,7 @@ import XCTest
         controller.toggleCollapse()
         XCTAssertEqual(expand.accessibilityLabel(), "Expand note")
 
-        let color = try button(labelled: "Color and float level", in: controller)
+        let color = try button(labelled: "Color", in: controller)
         XCTAssertEqual(color.accessibilityRole(), .menuButton)
         XCTAssertEqual(color.accessibilityValue() as? String, controller.color.displayName)
         controller.setColor(.blue)
@@ -258,7 +258,7 @@ import XCTest
         let controller = try open(labels: ["work"])
         controller.window?.contentView?.layoutSubtreeIfNeeded()
 
-        for label in ["Collapse note", "Color and float level", "Archive note", "Labels"] {
+        for label in ["Collapse note", "Color", "Floating above all windows", "Archive note", "Labels"] {
             let button = try button(labelled: label, in: controller)
             let parent = try XCTUnwrap(button.superview)
             // Clicks reach a button only where it overlaps its parent.
