@@ -84,9 +84,9 @@ enum MarkdownEditing {
     /// Cycle the current line through the task states: plain text gains an
     /// unchecked box, an unchecked box becomes checked, and a checked box
     /// becomes unchecked again. A bullet keeps its indentation on the way.
-    static func toggleCheckbox(_ text: String, selection: NSRange) -> Edit {
+    static func toggleCheckbox(_ text: String, selection: NSRange, allowsFrontmatter: Bool = true) -> Edit {
         let ns = text as NSString
-        let blocks = MarkdownBlocks(ns)
+        let blocks = MarkdownBlocks(ns, allowsFrontmatter: allowsFrontmatter)
         let line = blocks.lines[blocks.lineIndex(at: min(max(0, selection.location), ns.length))]
 
         let replacement: NSRange
@@ -111,8 +111,8 @@ enum MarkdownEditing {
     }
 
     /// Completed and total checkbox counts, or nil when the note has no tasks.
-    static func checkboxProgress(in text: String) -> (done: Int, total: Int)? {
-        let tasks = MarkdownBlocks(text).lines.filter { $0.kind == .task }
+    static func checkboxProgress(in text: String, allowsFrontmatter: Bool = false) -> (done: Int, total: Int)? {
+        let tasks = MarkdownBlocks(text, allowsFrontmatter: allowsFrontmatter).lines.filter { $0.kind == .task }
         guard !tasks.isEmpty else { return nil }
         return (tasks.filter(\.isChecked).count, tasks.count)
     }

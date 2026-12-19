@@ -39,11 +39,15 @@ enum ListEditing {
         return true
     }
 
-    static func handle(_ key: Key, in text: String, selection: NSRange) -> MarkdownEditing.Edit? {
+    static func handle(
+        _ key: Key, in text: String, selection: NSRange, allowsFrontmatter: Bool = true
+    ) -> MarkdownEditing.Edit? {
         let ns = text as NSString
         let location = min(max(0, selection.location), ns.length)
         let selection = NSRange(location: location, length: min(selection.length, ns.length - location))
-        let session = Session(text: ns, blocks: MarkdownBlocks(ns), selection: selection)
+        let session = Session(
+            text: ns, blocks: MarkdownBlocks(ns, allowsFrontmatter: allowsFrontmatter), selection: selection,
+            allowsFrontmatter: allowsFrontmatter)
         let draft: Draft?
         switch key {
         case .newline: draft = session.newline()
@@ -86,10 +90,12 @@ enum ListEditing {
         let text: NSString
         let blocks: MarkdownBlocks
         let selection: NSRange
+        let allowsFrontmatter: Bool
 
         private var lines: [MarkdownBlocks.Line] { blocks.lines }
 
-        init(text: NSString, blocks: MarkdownBlocks, selection: NSRange) {
+        init(text: NSString, blocks: MarkdownBlocks, selection: NSRange, allowsFrontmatter: Bool) {
+            self.allowsFrontmatter = allowsFrontmatter
             self.text = text
             self.blocks = blocks
             self.selection = selection
@@ -442,7 +448,7 @@ enum ListEditing {
             var selection = draft.selectionIsFinal
                 ? draft.selection
                 : Self.map(draft.selection, through: draft.replacements)
-            let numbering = Self.renumber(draft, in: MarkdownBlocks(middle as NSString, strictNesting: false))
+            let numbering = Self.renumber(draft, in: MarkdownBlocks(middle as NSString, allowsFrontmatter: allowsFrontmatter, strictNesting: false))
             var result = middle
             if !numbering.isEmpty {
                 result = Self.apply(numbering, to: middle)

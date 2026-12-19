@@ -34,13 +34,15 @@ import AppKit
     private var chunkStarts: [Int] = []
     private var scanStates: [UInt8] = []
     private var knownLength = -1
+    /// False for a note's body, which never starts with front matter.
+    var allowsFrontmatter = true
     private var styledWithSource = MarkdownStyler.showsSource
 
     /// Restyle all of `storage`. Returns the range whose attributes were rewritten.
     @discardableResult
     func restyleAll(_ storage: NSTextStorage) -> NSRange {
-        MarkdownStyler.apply(to: storage)
-        let blocks = MarkdownBlocks(storage.string)
+        MarkdownStyler.apply(to: storage, atStartOfDocument: allowsFrontmatter)
+        let blocks = MarkdownBlocks(storage.string, allowsFrontmatter: allowsFrontmatter)
         hadSpanningBlocks = Self.hasSpanningBlocks(storage.string as NSString) || blocks.hasAmbiguousBlocks
         remember(blocks)
         styledWithSource = MarkdownStyler.showsSource
@@ -61,13 +63,13 @@ import AppKit
         else {
             return restyleAll(storage)
         }
-        let blocks = MarkdownBlocks(text)
+        let blocks = MarkdownBlocks(text, allowsFrontmatter: allowsFrontmatter)
         guard !blocks.hasAmbiguousBlocks else { return restyleAll(storage) }
         let slice = styledRange(for: blocks, edited: editedRange, changeInLength: changeInLength, length: text.length)
         guard let slice = slice, slice.length < text.length else { return restyleAll(storage) }
 
         let sliceStorage = NSTextStorage(string: text.substring(with: slice))
-        MarkdownStyler.apply(to: sliceStorage, atStartOfDocument: slice.location == 0)
+        MarkdownStyler.apply(to: sliceStorage, atStartOfDocument: allowsFrontmatter && slice.location == 0)
         Self.copyAttributes(from: sliceStorage, into: storage, at: slice.location)
         Self.moveScopes(in: storage, after: NSMaxRange(slice), by: changeInLength)
         remember(blocks)

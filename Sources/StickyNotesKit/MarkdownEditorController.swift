@@ -27,8 +27,11 @@ final class SlashReplacement: NSObject {
         var listEditing = false
         /// Typing `/` opens the date, time and block menu.
         var slashMenu = false
+        /// The text is a whole file, which may start with YAML front matter. A note's body
+        /// has had its front matter cut off already, so a `---` at its start is a rule.
+        var hasFrontmatter = true
 
-        static let note = Options(verticalInset: 8, listEditing: true, slashMenu: true)
+        static let note = Options(verticalInset: 8, listEditing: true, slashMenu: true, hasFrontmatter: false)
         static let daily = Options(
             verticalInset: 4,
             lineFragmentPadding: TodoTextView.leadingPaddingForCheckbox,
@@ -63,6 +66,8 @@ final class SlashReplacement: NSObject {
     /// The selection the hidden markers were last worked out for. Markers away
     /// from it, and from what was restyled, are already right.
     private var visibilitySelection: NSRange?
+    /// A full restyle was asked for during a composition and is done when it ends.
+    private var restyleWaitsForComposition = false
     private var labelPanel: LabelCompletionPanel?
     /// Character index of the `#` that opened the active completion, if any.
     private var labelTriggerStart: Int?
@@ -122,6 +127,8 @@ final class SlashReplacement: NSObject {
             guard let store = store else { return nil }
             return Attachments.resolve(reference, for: store)
         }
+        restyler.allowsFrontmatter = options.hasFrontmatter
+        textView.allowsFrontmatter = options.hasFrontmatter
         restyle()
     }
 
@@ -129,6 +136,12 @@ final class SlashReplacement: NSObject {
 
     /// Restyle the whole text and re-hide the markers the caret is not in.
     func restyle() {
+        // Restyling resets the attributes of the input method's draft, which it draws with.
+        guard !textView.hasMarkedText() else {
+            restyleWaitsForComposition = true
+            return
+        }
+        restyleWaitsForComposition = false
         let restyled = restyler.restyleAll(textStorage)
         pendingEdit = nil
         rehideMarkers(restyled: restyled, edit: nil)
@@ -140,6 +153,11 @@ final class SlashReplacement: NSObject {
     /// marked text's attributes. The restyle happens when it is committed.
     private func restyleAfterEdit() {
         guard !textView.hasMarkedText() else { return }
+        if restyleWaitsForComposition {
+            pendingEdit = nil
+            restyle()
+            return
+        }
         guard let edit = pendingEdit else {
             restyle()
             return
@@ -218,7 +236,7 @@ final class SlashReplacement: NSObject {
             if let known = restyler.chunkRange(around: span, length: text.length) {
                 ranges.append(known)
             } else {
-                let scanned = blocks ?? MarkdownBlocks(text)
+                let scanned = blocks ?? MarkdownBlocks(text, allowsFrontmatter: options.hasFrontmatter)
                 blocks = scanned
                 ranges.append(scanned.chunkRange(around: span))
             }
@@ -289,6 +307,7 @@ final class SlashReplacement: NSObject {
     func endComposition() {
         if textView.hasMarkedText() { textView.unmarkText() }
         reportTextHeldBackWhileComposing()
+        if restyleWaitsForComposition && !textView.hasMarkedText() { restyle() }
     }
 
     /// Pass on text that was held back during a composition, once nothing is
@@ -439,7 +458,8 @@ final class SlashReplacement: NSObject {
         if key == .backspace && !ListEditing.backspaceMayApply(in: self.textView.string, at: self.textView.selectedRange()) {
             return false
         }
-        guard let edit = ListEditing.handle(key, in: self.textView.string, selection: self.textView.selectedRange()) else {
+        guard let edit = ListEditing.handle(
+            key, in: self.textView.string, selection: self.textView.selectedRange(), allowsFrontmatter: options.hasFrontmatter) else {
             return false
         }
         return self.textView.perform(edit)
@@ -476,7 +496,7 @@ final class SlashReplacement: NSObject {
     /// for the checkbox at the given character index. The checkbox visual is
     /// re-rendered when the change reaches `textDidChange`.
     func textViewDidToggleCheckbox(at charIndex: Int) {
-        let blocks = MarkdownBlocks(textStorage.string)
+        let blocks = MarkdownBlocks(textStorage.string, allowsFrontmatter: options.hasFrontmatter)
         guard charIndex >= 0, charIndex <= textStorage.length,
               let box = blocks.lines[blocks.lineIndex(at: charIndex)].checkbox else { return }
         let range = NSRange(location: box.location + 1, length: 1)

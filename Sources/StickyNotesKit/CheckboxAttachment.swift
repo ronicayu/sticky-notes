@@ -21,6 +21,8 @@ protocol TodoTextViewDelegate: AnyObject {
 /// itself is never modified — the checkbox is purely a render layer.
 final class TodoTextView: NSTextView {
     weak var todoDelegate: TodoTextViewDelegate?
+    /// False for a note's body, which has no front matter to skip.
+    var allowsFrontmatter = true
 
     /// Called after an input method's marked text is accepted as it stands. That
     /// path changes no characters, so AppKit sends no change notification for it.
@@ -241,7 +243,7 @@ final class TodoTextView: NSTextView {
         guard mods == .command, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
 
         if event.keyCode == 36 || event.keyCode == 76 {     // return, enter
-            return apply { MarkdownEditing.toggleCheckbox($0, selection: $1) }
+            return apply { MarkdownEditing.toggleCheckbox($0, selection: $1, allowsFrontmatter: allowsFrontmatter) }
         }
 
         let marker: String?

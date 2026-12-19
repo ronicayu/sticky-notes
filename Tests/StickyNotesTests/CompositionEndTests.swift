@@ -161,4 +161,23 @@ import XCTest
 
         XCTAssertEqual(controller.bufferedNote.content, "买")
     }
+
+    func testARestyleAskedForDuringACompositionWaitsForItsEnd() throws {
+        defer { MarkdownStyler.showsSource = false }
+        let controller = open(content: "- a\n\t- b")
+        let view = controller.textView
+        compose("ni", in: controller)
+        XCTAssertTrue(view.hasMarkedText())
+        XCTAssertNotNil(view.textStorage?.attribute(.mdIndent, at: 4, effectiveRange: nil))
+        let restyles = controller.editor.restyler.fullCount
+
+        MarkdownStyler.showsSource = true
+        controller.editor.restyle()
+        XCTAssertEqual(controller.editor.restyler.fullCount, restyles, "restyled while the draft was marked")
+        XCTAssertNotNil(view.textStorage?.attribute(.mdIndent, at: 4, effectiveRange: nil))
+
+        cancelComposition(in: controller)
+        XCTAssertGreaterThan(controller.editor.restyler.fullCount, restyles, "the restyle never came")
+        XCTAssertNil(view.textStorage?.attribute(.mdIndent, at: 4, effectiveRange: nil))
+    }
 }

@@ -551,4 +551,16 @@ import XCTest
         XCTAssertEqual(size, original + 4)
         XCTAssertEqual((editor.textView.typingAttributes[.font] as? NSFont)?.pointSize, original + 4)
     }
+
+    func testANotesBodyThatStartsWithARuleIsNotFrontMatter() {
+        let editor = makeEditor("---\n\n- a\n- b\n\n---\n", options: .note)
+        XCTAssertNotNil(editor.textStorage.attribute(.mdBullet, at: 5, effectiveRange: nil), "the list under the rule is a list")
+
+        editor.textView.setSelectedRange(NSRange(location: 12, length: 0))
+        XCTAssertTrue(pressEnter(in: editor))
+        XCTAssertEqual(editor.textView.string, "---\n\n- a\n- b\n- \n\n---\n")
+
+        let file = makeEditor("---\ntitle: x\n---\n\n- a", options: .daily)
+        XCTAssertNil(file.textStorage.attribute(.mdBullet, at: 4, effectiveRange: nil), "front matter is not a list")
+    }
 }
