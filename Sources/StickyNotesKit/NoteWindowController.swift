@@ -376,7 +376,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             bodyContainer.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor),
 
             // Top-right buttons in the drag zone (visible only when focused).
-            // Order from right to left: trash, color (t-shirt), expand.
+            // Order from right to left: archive, color, expand.
             archiveButton.trailingAnchor.constraint(equalTo: dragZone.trailingAnchor, constant: -2),
             archiveButton.centerYAnchor.constraint(equalTo: dragZone.centerYAnchor),
             archiveButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
@@ -612,7 +612,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         textView.setSelectedRange(end)
     }
 
-    /// Focus the title field, placing the caret after any existing text.
     /// Put the caret at the end of the body. Used when a note arrives with
     /// text already in it, so the user can keep typing after it.
     func focusBodyEnd() {
@@ -623,6 +622,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         textView.scrollRangeToVisible(NSRange(location: end, length: 0))
     }
 
+    /// Focus the title field, placing the caret after any existing text.
     func focusTitle() {
         guard let window = window else { return }
         window.makeFirstResponder(titleField)

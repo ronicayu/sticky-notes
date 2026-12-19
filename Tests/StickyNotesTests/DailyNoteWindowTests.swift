@@ -191,6 +191,25 @@ import XCTest
         menu.performActionForItem(at: index)
     }
 
+    func testEveryDailyNoteChromeButtonHasAHitAreaOfAtLeast24PointsInsideItsParent() throws {
+        let controller = makeController()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        var found = 0
+
+        func walk(_ view: NSView) {
+            if let button = view as? NSButton, let parent = button.superview, button.image != nil {
+                found += 1
+                let reachable = button.frame.intersection(parent.bounds)
+                XCTAssertGreaterThanOrEqual(reachable.width, CGFloat(24), button.toolTip ?? "button")
+                XCTAssertGreaterThanOrEqual(reachable.height, CGFloat(24), button.toolTip ?? "button")
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(try XCTUnwrap(controller.window?.contentView))
+
+        XCTAssertEqual(found, 3, "expected the hide, collapse and colour buttons")
+    }
+
     func testTheWindowHasAColourButtonAndPickingAColourIsSaved() throws {
         let controller = makeController()
         let button = try XCTUnwrap(chromeButton("Color", in: controller), "the window has no colour button")
