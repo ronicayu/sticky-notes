@@ -17,6 +17,38 @@ final class DailyFile: NoteRepository {
     var otherVersionsRemover: (URL) -> Void = NoteStore.systemRemoveOtherVersions(of:)
     /// Where the calls that mark versions resolved are made; see `OffMain`.
     var offMain: OffMain = .background
+    /// Called after a successful save, so the document can finish what a Mac that has
+    /// not edited the note only held in memory.
+    var onSaved: () -> Void = {}
+
+    /// The merge of the file with its duplicates and conflict versions, held in memory
+    /// while this Mac has not edited the note. It is shown in place of the file while
+    /// the file still has the bytes `basis` was taken from, and the first save of an
+    /// edit writes it.
+    struct HeldMerge {
+        let basis: Fingerprint
+        let body: String
+    }
+    private(set) var heldMerge: HeldMerge?
+
+    func hold(_ body: String, over basis: Fingerprint) {
+        heldMerge = HeldMerge(basis: basis, body: body)
+    }
+
+    /// What the file shows: the held merge while it applies, else the file's own text.
+    private func shownBody(_ body: String, fingerprint: Fingerprint) -> String {
+        guard let held = heldMerge else { return body }
+        if held.basis == fingerprint { return held.body }
+        heldMerge = nil
+        return body
+    }
+
+    /// The held merge for `url`, when it applies to the bytes the file has now.
+    func heldBody(forFileAt url: URL, fingerprint: Fingerprint) -> String? {
+        guard let held = heldMerge else { return nil }
+        guard self.url == url else { return nil }
+        return held.basis == fingerprint ? held.body : nil
+    }
     private let clock: AppClock
     private let id = UUID()
     /// Which files are in iCloud and not on this Mac; such a file is never read.
@@ -86,14 +118,17 @@ final class DailyFile: NoteRepository {
             case let .file(data, body):
                 let current = Fingerprint(of: data)
                 if current != expected {
-                    return .conflict(onDisk: self.note(body: body), fingerprint: current)
+                    return .conflict(onDisk: self.note(body: shownBody(body, fingerprint: current)), fingerprint: current)
                 }
             case .missing:
                 // Never written, or deleted since: either way the person's text
                 // goes to a new file.
                 break
             }
-            return .saved(try write(Data(note.content.utf8), to: url))
+            let fingerprint = try write(Data(note.content.utf8), to: url)
+            heldMerge = nil
+            onSaved()
+            return .saved(fingerprint)
         } catch {
             return .failed(error)
         }
@@ -150,7 +185,8 @@ final class DailyFile: NoteRepository {
     /// Today's file as it is on disk now, and its fingerprint.
     func snapshot() -> NoteSnapshot? {
         guard let url = url, case let .file(data, body) = read(url) else { return nil }
-        return NoteSnapshot(note: note(body: body), fingerprint: Fingerprint(of: data))
+        let fingerprint = Fingerprint(of: data)
+        return NoteSnapshot(note: note(body: shownBody(body, fingerprint: fingerprint)), fingerprint: fingerprint)
     }
 
     func archive(_ note: Note) {}
@@ -168,14 +204,24 @@ final class DailyFile: NoteRepository {
         case merged
         /// The merged text could not be written, so the versions are still there.
         case couldNotWrite
+        /// The note's person has not edited it on this Mac, so the merge is shown and
+        /// nothing is written, marked resolved or removed.
+        case held
     }
 
-    func resolveConflictsReporting(_ conflicts: [NoteStore.ConflictVersionHandle]) -> MergeOutcome {
+    /// With `mayWrite` false the versions are merged in memory only: iCloud would upload
+    /// the write, and the removal of the versions, as a change made on a Mac where nobody
+    /// typed, and it would race the Mac that is being typed on.
+    func resolveConflictsReporting(
+        _ conflicts: [NoteStore.ConflictVersionHandle], mayWrite: Bool = true
+    ) -> MergeOutcome {
         guard let url = url, !conflicts.isEmpty else { return .unchanged }
         // Without the current file nothing can be judged, and resolving the
         // versions now would discard the only readable copies.
         guard case let .file(data, body) = read(url) else { return .unchanged }
-        let current = note(body: body, updatedAt: Self.modificationDate(of: url) ?? .distantPast)
+        let fingerprint = Fingerprint(of: data)
+        let shown = mayWrite ? body : shownBody(body, fingerprint: fingerprint)
+        let current = note(body: shown, updatedAt: Self.modificationDate(of: url) ?? .distantPast)
 
         var conflictNotes: [ConflictResolver.Candidate] = []
         var unreadable = Set<Int>()
@@ -192,8 +238,8 @@ final class DailyFile: NoteRepository {
         }
 
         // Cleared when the merged text did not reach the file: the versions may
-        // then hold the only copy of it.
-        var mergeLanded = true
+        // then hold the only copy of it. Never set on a Mac that has not edited the note.
+        var mergeLanded = mayWrite
         defer {
             if mergeLanded {
                 // Both go to iCloud's daemons, which may be slow to answer.
@@ -230,6 +276,10 @@ final class DailyFile: NoteRepository {
         guard ConflictResolver.needsMerge(versions) || judged.content != current.content,
               let merged = ConflictResolver.merge(versions, now: clock.now()),
               merged.content != current.content else { return .unchanged }
+        if !mayWrite {
+            hold(merged.content, over: fingerprint)
+            return .held
+        }
 
         // Only over the file this merge was computed from; if something wrote it
         // since, the next sweep redoes the merge.
@@ -316,6 +366,14 @@ final class DailyDocument {
     private var conflictCheckTask: ScheduledWork?
     private var lastConflictCheck = Date.distantPast
     private var lastDuplicateSweep = Date.distantPast
+    /// The person typed in today's note on this Mac, opened it on purpose, or applied a
+    /// template to it. Until then this Mac only shows duplicates and conflict versions
+    /// merged and writes nothing: the other Mac may be the one being typed on.
+    private(set) var isLocallyEdited = false
+    private var finishHeldMergeAfterSave = false
+    /// A duplicate or conflict version was seen and left alone, so the first edit has
+    /// something to finish.
+    private var leftWorkForTheFirstEdit = false
 
     /// Where conflict versions of today's file come from. A test supplies its own.
     var conflictVersionsProvider: (URL) -> [NoteStore.ConflictVersionHandle] {
@@ -370,6 +428,7 @@ final class DailyDocument {
         document = NoteDocument(note: file.note(body: ""), repository: file, scheduler: scheduler, clock: clock)
         day = calendar().startOfDay(for: clock.now())
         document.didApplyExternal = { [weak self] _ in self?.onBodyReplaced() }
+        file.onSaved = { [weak self] in self?.fileWasSaved() }
     }
 
     deinit {
@@ -454,7 +513,27 @@ final class DailyDocument {
 
     func setBody(_ text: String) {
         guard !isUnavailable else { return }
+        if text != body { noteLocalEdit() }
         document.setBody(text)
+    }
+
+    /// From now on this Mac may write today's note. What it held in memory goes out with the
+    /// first save, and the duplicates and conflict versions that were merged into it are
+    /// then folded in and removed.
+    private func noteLocalEdit() {
+        guard !isLocallyEdited else { return }
+        isLocallyEdited = true
+        finishHeldMergeAfterSave = leftWorkForTheFirstEdit
+    }
+
+    private func fileWasSaved() {
+        guard finishHeldMergeAfterSave else { return }
+        finishHeldMergeAfterSave = false
+        lastDuplicateSweep = .distantPast
+        // Not inside the save that is reporting: the document is still in it.
+        _ = scheduler.schedule(after: 0) { [weak self] in
+            self?.refreshFromDisk(forcingConflictCheck: true)
+        }
     }
 
     /// The window lost focus: fold in an outside edit that was held back.
@@ -556,7 +635,8 @@ final class DailyDocument {
             armConflictRetry()
             return
         }
-        if file.resolveConflictsReporting(conflicts) == .couldNotWrite {
+        if !isLocallyEdited { leftWorkForTheFirstEdit = true }
+        if file.resolveConflictsReporting(conflicts, mayWrite: isLocallyEdited) == .couldNotWrite {
             armConflictRetry()
         } else {
             conflictRetryAttempts = 0
@@ -582,13 +662,24 @@ final class DailyDocument {
         lastDuplicateSweep = now
         let dataless = file.dataless
         let offMain = offMain
+        let file = file
+        let today = url.standardizedFileURL
         DailyNote.healDuplicates(
             in: url.deletingLastPathComponent(), now: now, dataless: dataless,
             // Moving a file to the Trash is a call to other processes: not on the main thread.
             dispose: { duplicate in
                 offMain.ask({ try? FileManager.default.trashItem(at: duplicate, resultingItemURL: nil) }, then: { _ in })
             },
-            write: { DailyFile.replaceFile(at: $0, with: $1, expecting: $2, at: now, dataless: dataless) != nil }
+            write: { DailyFile.replaceFile(at: $0, with: $1, expecting: $2, at: now, dataless: dataless) != nil },
+            held: isLocallyEdited ? nil : DailyNote.HeldHeal(
+                body: { file.heldBody(forFileAt: $0, fingerprint: $1) },
+                // Only today's file is shown merged; a duplicate of another day waits.
+                hold: { [weak self] in
+                    guard $0.standardizedFileURL == today else { return }
+                    file.hold($1, over: $2)
+                    self?.leftWorkForTheFirstEdit = true
+                }
+            )
         )
     }
 
@@ -697,6 +788,7 @@ final class DailyDocument {
                 return
             }
             fingerprint = written
+            noteLocalEdit()
         } else if FileManager.default.fileExists(atPath: url.path) {
             // Present but unreadable: nothing is known about it, so it is left alone.
             return
@@ -711,6 +803,12 @@ final class DailyDocument {
     /// person opening a window is not two machines acting on one clock tick.
     func createTodaysFileIfMissing() {
         guard let url = url, !isUnavailable else { return }
+        // The person opened the note on purpose: that is a local action, and the
+        // duplicates and versions held so far may now be folded in.
+        if !isLocallyEdited {
+            noteLocalEdit()
+            fileWasSaved()
+        }
         // A file that exists, or is only waiting to come down from iCloud, must
         // never be written over with an empty buffer.
         guard !FileManager.default.fileExists(atPath: url.path),

@@ -258,6 +258,10 @@ enum DailyNote {
     /// bytes this read; by default it also records the write in the daily file's
     /// lineage.
     ///
+    /// With `held`, nothing is written or moved: each duplicate is merged into the original's
+    /// text in memory, on top of what `held.body` already shows for it, and `held.hold`
+    /// is told the result. That is how a Mac where nobody typed shows the merge. Returns 0.
+    ///
     /// Returns how many duplicates were folded in.
     @discardableResult
     static func healDuplicates(
@@ -265,7 +269,8 @@ enum DailyNote {
         now: Date = Date(),
         dataless: DatalessGuard = DatalessGuard(),
         dispose: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
-        write: (URL, String, Fingerprint) -> Bool = { DailyFile.replaceFile(at: $0, with: $1, expecting: $2) != nil }
+        write: (URL, String, Fingerprint) -> Bool = { DailyFile.replaceFile(at: $0, with: $1, expecting: $2) != nil },
+        held: HeldHeal? = nil
     ) -> Int {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return 0 }
@@ -290,12 +295,18 @@ enum DailyNote {
                   let originalBody = String(data: originalData, encoding: .utf8)
             else { continue }
 
+            let originalFingerprint = Fingerprint(of: originalData)
+            let shownBody = held?.body(original, originalFingerprint) ?? originalBody
             let merged = ConflictResolver.mergeBodies(
-                local: originalBody,
+                local: shownBody,
                 external: duplicateBody,
                 externalDate: modificationDate(of: duplicate) ?? now,
                 now: now
             )
+            if let held {
+                held.hold(original, merged, originalFingerprint)
+                continue
+            }
             if merged != originalBody {
                 // A failed write, or a file that changed since it was read, means
                 // the duplicate is still the only copy of its text, so leave it
@@ -306,6 +317,13 @@ enum DailyNote {
             healed += 1
         }
         return healed
+    }
+
+    /// How a heal that only holds its result in memory reads and records it.
+    struct HeldHeal {
+        /// The merge held for the original file, when it applies to those bytes.
+        let body: (URL, Fingerprint) -> String?
+        let hold: (URL, String, Fingerprint) -> Void
     }
 
     /// `"2026-08-26 2"` -> `"2026-08-26"`. Nil when the name isn't one of
