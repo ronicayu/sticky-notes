@@ -53,6 +53,9 @@ final class SlashReplacement: NSObject {
     var labelProvider: (() -> [String])?
     /// Called with the label the person picked from the completion list.
     var onLabelTyped: ((String) -> Void)?
+    /// The names offered after `[[`: the titles of the notes in the store, unless the host says
+    /// otherwise. Nil turns the completion off.
+    var linkTargetProvider: (() -> [String])?
 
     private let options: Options
     private let clock: AppClock
@@ -71,6 +74,8 @@ final class SlashReplacement: NSObject {
     private var labelPanel: LabelCompletionPanel?
     /// Character index of the `#` that opened the active completion, if any.
     private var labelTriggerStart: Int?
+    /// Character index just after the `[[` that opened the active link completion, if any.
+    private var linkTriggerStart: Int?
 
     init(text: String = "", store: NoteStore, clock: AppClock, options: Options) {
         self.options = options
@@ -128,6 +133,7 @@ final class SlashReplacement: NSObject {
             guard let store = store else { return nil }
             return Attachments.resolve(reference, for: store)
         }
+        linkTargetProvider = { [weak store] in store.map { WikiLink.completionNames(in: $0.loadActive()) } ?? [] }
         restyler.allowsFrontmatter = options.hasFrontmatter
         textView.allowsFrontmatter = options.hasFrontmatter
         restyle()
@@ -332,6 +338,7 @@ final class SlashReplacement: NSObject {
         restyleAfterEdit()
         guard !isEditingProgrammatically else { return }
         if options.slashMenu { detectSlashTrigger() }
+        if detectLinkTrigger() { return }
         detectLabelTrigger()
     }
 
@@ -408,6 +415,7 @@ final class SlashReplacement: NSObject {
         }
         // Caret moved away from the active `#word` → kill the panel.
         if labelTriggerStart != nil { detectLabelTrigger() }
+        if linkTriggerStart != nil { _ = detectLinkTrigger() }
     }
 
     /// Body editor key handling.
@@ -679,7 +687,11 @@ final class SlashReplacement: NSObject {
         if let panel = labelPanel { return panel }
         let panel = LabelCompletionPanel()
         panel.onAccept = { [weak self] item in
-            self?.acceptLabelCompletion(item)
+            if case .link(let name) = item {
+                self?.acceptLinkCompletion(name)
+            } else {
+                self?.acceptLabelCompletion(item)
+            }
         }
         labelPanel = panel
         return panel
@@ -690,6 +702,7 @@ final class SlashReplacement: NSObject {
     func dismissLabelCompletion() {
         if let panel = labelPanel, panel.isVisible { panel.orderOut(nil) }
         labelTriggerStart = nil
+        linkTriggerStart = nil
     }
 
     private func positionLabelPanel(_ panel: LabelCompletionPanel, below charIndex: Int) {
@@ -726,5 +739,77 @@ final class SlashReplacement: NSObject {
         }
         onLabelTyped?(item.labelName)
         dismissLabelCompletion()
+    }
+
+    // MARK: - Link completion
+
+    /// How far back from the caret a `[[` can be and still open a link.
+    static let linkTriggerReach = 80
+
+    /// After `[[` and some letters, offer the names of the notes. True while the list is up.
+    /// Nothing is offered once the target holds a `|` or a `#`, which are an alias and a
+    /// heading, or when the link has been closed.
+    @discardableResult
+    private func detectLinkTrigger() -> Bool {
+        guard let provider = linkTargetProvider else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { dismissLinkCompletion(); return false }
+        let str = textStorage.mutableString
+        let cursor = min(selection.location, str.length)
+        let limit = max(0, cursor - Self.linkTriggerReach)
+
+        var i = cursor - 1
+        while i >= limit {
+            let unit = str.character(at: i)
+            if unit == 0x0A || unit == 0x5D || unit == 0x7C || unit == 0x23 { break }
+            if unit == 0x5B, i > 0, str.character(at: i - 1) == 0x5B {
+                let start = i + 1
+                let typed = str.substring(with: NSRange(location: start, length: cursor - start))
+                let names = WikiLink.matches(for: typed, in: provider())
+                guard !names.isEmpty else { break }
+                showLinkCompletion(names, openedAt: i - 1, start: start)
+                return true
+            }
+            i -= 1
+        }
+        if linkTriggerStart != nil { dismissLabelCompletion() }
+        return false
+    }
+
+    private func dismissLinkCompletion() {
+        if linkTriggerStart != nil { dismissLabelCompletion() }
+    }
+
+    private func showLinkCompletion(_ names: [String], openedAt bracket: Int, start: Int) {
+        let panel = completionPanel()
+        labelTriggerStart = nil
+        linkTriggerStart = start
+        panel.setItems(names.map { .link($0) })
+        positionLabelPanel(panel, below: bracket)
+        if !panel.isVisible { panel.orderFront(nil) }
+    }
+
+    /// The names on offer while a link is being typed, for tests.
+    var offeredLinkNames: [String] {
+        guard linkTriggerStart != nil, labelPanel?.isVisible == true else { return [] }
+        return labelPanel?.items.map(\.labelName) ?? []
+    }
+
+    private func acceptLinkCompletion(_ name: String) {
+        guard let start = linkTriggerStart else { return }
+        let cursor = textView.selectedRange().location
+        guard cursor >= start, cursor <= textStorage.length else {
+            dismissLabelCompletion()
+            return
+        }
+        dismissLabelCompletion()
+        let text = textStorage.string as NSString
+        let closed = text.length >= cursor + 2 && text.substring(with: NSRange(location: cursor, length: 2)) == "]]"
+        let range = NSRange(location: start, length: cursor - start)
+        let replacement = closed ? name : name + "]]"
+        guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
+        textStorage.replaceCharacters(in: range, with: replacement)
+        textView.didChangeText()
+        textView.setSelectedRange(NSRange(location: start + (name as NSString).length + 2, length: 0))
     }
 }

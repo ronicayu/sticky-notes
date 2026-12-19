@@ -39,6 +39,30 @@ enum WikiLink {
         return components.url
     }
 
+    /// The names a note can be linked by: its title, or its first line when it has none.
+    static func names(of note: Note) -> [String] {
+        let summary = NoteSearch.summary(of: note).trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.isEmpty ? [] : [summary]
+    }
+
+    /// Every name the notes can be linked by, without repeats, for the list that opens after `[[`.
+    static func completionNames(in notes: [Note]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for name in notes.flatMap(names(of:)) where seen.insert(name.lowercased()).inserted { result.append(name) }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// The names that start with, or hold, what has been typed, those that start with it first.
+    static func matches(for typed: String, in names: [String], limit: Int = 30) -> [String] {
+        func fold(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        let wanted = fold(typed.trimmingCharacters(in: .whitespaces))
+        guard !wanted.isEmpty else { return Array(names.prefix(limit)) }
+        let starting = names.filter { fold($0).hasPrefix(wanted) }
+        let holding = names.filter { !fold($0).hasPrefix(wanted) && fold($0).contains(wanted) }
+        return Array((starting + holding).prefix(limit))
+    }
+
     /// Find the note a target names. Titles are matched case-insensitively,
     /// and a note with no title falls back to its first line — which is what
     /// the panel and switcher display as its name too.
