@@ -168,6 +168,16 @@ final class AttachmentsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(
             atPath: try XCTUnwrap(Attachments.resolve(reference, for: store)).path))
     }
+
+    func testCellsCopiedWithAPictureOfThemselvesPasteAsText() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("AttachmentsTests-\(UUID().uuidString)"))
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("Name\tQty\nApple\t3", forType: .string)
+        pasteboard.setData(try pngData(), forType: .png)
+
+        XCTAssertNil(Attachments.handlePaste(pasteboard, for: store), "the text is what was meant")
+    }
 }
 
 @MainActor final class WikiLinkTests: XCTestCase {

@@ -13,14 +13,42 @@ enum RichPaste {
 
         var converted: String?
         if let html = html(on: pasteboard) {
+            guard sayssomething(html) else { return nil }
             converted = markdown(fromHTML: html)
         } else if let rich = richText(on: pasteboard) {
+            guard sayssomething(rich) else { return nil }
             converted = markdown(from: rich)
         }
         guard let result = converted?.trimmingCharacters(in: .whitespacesAndNewlines), !result.isEmpty else { return nil }
         // Nothing was said that the plain text did not already say.
         if result == plain.trimmingCharacters(in: .whitespacesAndNewlines) { return nil }
         return result
+    }
+
+    /// HTML says more than its plain text only through a tag that has a Markdown form. A page of
+    /// `div` and `span`, as an editor writes the code it copies, pastes as the plain text, and so
+    /// does a table, whose cells Markdown cannot show without losing their tabs.
+    static func sayssomething(_ html: String) -> Bool {
+        if html.range(of: #"<table[\s>]"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
+        return html.range(
+            of: #"<(a\s[^>]*href|(b|strong|i|em|del|s|strike|h[1-6]|ul|ol|li|blockquote|pre|code|img)[\s>/])"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Rich text says more than its plain text through bold, italic, strikethrough, a link or a
+    /// list mark in a face that is not monospaced. Terminal and editor output is all monospaced.
+    static func sayssomething(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
+            let traits = (attributes[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
+            if traits.contains(.monoSpace) { return }
+            if attributes[.link] != nil || (attributes[.strikethroughStyle] as? Int ?? 0) != 0
+                || traits.contains(.bold) || traits.contains(.italic) {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found || text.string.range(of: #"(?m)^[ \t]*[•◦▪‣·]\t"#, options: .regularExpression) != nil
     }
 
     private static func html(on pasteboard: NSPasteboard) -> String? {
@@ -49,7 +77,7 @@ enum RichPaste {
     /// line, or bold, a link or a code span inside one.
     static func looksLikeMarkdown(_ text: String) -> Bool {
         text.range(
-            of: #"(?m)^\s{0,3}(#{1,6}\s|[-*+]\s|\d{1,9}[.)]\s|>\s?|```)|\*\*[^*\n]+\*\*|\]\([^)\s]+\)|`[^`\n]+`"#,
+            of: #"(?m)^\s{0,3}(#{1,6}\s|[-*+]\s|\d{1,9}[.)]\s|>\s?|```)|\*\*[^*\n]+\*\*|\]\([^)\s]+\)|`[^`\n]+`|~~[^~\n]+~~|\[\[[^\]\n]+\]\]|(?<![*\w])\*[^*\s][^*\n]*\*(?![*\w])"#,
             options: .regularExpression) != nil
     }
 
@@ -95,7 +123,7 @@ enum RichPaste {
         return weight.max { $0.value < $1.value }?.key ?? 12
     }
 
-    private static let listMarker = try? NSRegularExpression(pattern: #"^(\t*)(?:[•◦▪‣\-*]|(\d{1,9})[.)])[ \t]+"#)
+    private static let listMarker = try? NSRegularExpression(pattern: #"^(\t*)(?:[•◦▪‣·\-*]|(\d{1,9})[.)])[ \t]+"#)
 
     private static func paragraphMarkdown(_ text: NSAttributedString, range: NSRange, bodySize: CGFloat) -> String {
         let source = text.string as NSString
@@ -135,7 +163,9 @@ enum RichPaste {
             }
             if let link = attributes[.link] {
                 let target = (link as? URL)?.absoluteString ?? (link as? String) ?? ""
-                if !target.isEmpty && piece.trimmingCharacters(in: .whitespaces) != target { piece = "[\(piece)](\(target))" }
+                if let destination = linkDestination(target), piece.trimmingCharacters(in: .whitespaces) != target {
+                    piece = "[\(piece)](\(destination))"
+                }
             }
             out += piece
         }
@@ -148,10 +178,14 @@ enum RichPaste {
 
     /// `text` between `marker`s, with the spaces around it left outside, where Markdown wants them.
     static func wrap(_ text: String, _ marker: String) -> String {
-        let core = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var core = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !core.isEmpty else { return text }
-        let lead = text.prefix(while: { $0.isWhitespace || $0.isNewline })
-        let trail = String(text.reversed().prefix(while: { $0.isWhitespace || $0.isNewline }).reversed())
+        var lead = String(text.prefix(while: { $0.isWhitespace || $0.isNewline }))
+        var trail = String(text.reversed().prefix(while: { $0.isWhitespace || $0.isNewline }).reversed())
+        if marker != "`" {
+            let (head, middle, tail) = splitEdgePunctuation(core)
+            if !middle.isEmpty { lead += head; core = middle; trail = tail + trail }
+        }
         if marker == "`" {
             let longest = core.split(separator: "`", omittingEmptySubsequences: false).map(\.count).max() ?? 0
             let fence = String(repeating: "`", count: core.contains("`") ? longest + 1 : 1)
@@ -159,6 +193,32 @@ enum RichPaste {
             return lead + fence + pad + core + pad + fence + trail
         }
         return lead + marker + core + marker + trail
+    }
+
+    /// `text` without the wide punctuation at either end, which a closing `**` cannot follow
+    /// when a letter comes next: `**世界。**再见` shows its stars. Returns the parts in order.
+    static func splitEdgePunctuation(_ text: String) -> (String, String, String) {
+        func isWide(_ character: Character) -> Bool {
+            character.unicodeScalars.allSatisfy { $0.value > 0x7F && CharacterSet.punctuationCharacters.contains($0) }
+        }
+        var characters = Array(text)
+        var head = "", tail = ""
+        while let first = characters.first, isWide(first) { head.append(first); characters.removeFirst() }
+        while let last = characters.last, isWide(last) { tail = String(last) + tail; characters.removeLast() }
+        return (head, String(characters), tail)
+    }
+
+    /// The text of a link target in Markdown: one with a space or a parenthesis goes between
+    /// angle brackets, and nil means the target is relative to the page it came from and points
+    /// nowhere once pasted.
+    static func linkDestination(_ target: String) -> String? {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let isAbsolute = trimmed.range(of: #"^[A-Za-z][A-Za-z0-9+.\-]*:"#, options: .regularExpression) != nil
+        guard isAbsolute else { return nil }
+        let safe = trimmed.replacingOccurrences(of: "<", with: "%3C").replacingOccurrences(of: ">", with: "%3E")
+        if safe.contains(where: { $0 == " " || $0 == "(" || $0 == ")" }) { return "<\(safe)>" }
+        return safe
     }
 
     /// Characters that would turn plain words into emphasis or code.
@@ -169,6 +229,9 @@ enum RichPaste {
             switch character {
             case "*", "`", "\\", "~":
                 result += "\\\(character)"
+            case "<":
+                let after = index + 1 < characters.count ? characters[index + 1] : " "
+                result += after.isLetter || after == "/" || after == "!" ? "\\<" : "<"
             case "_":
                 let before = index > 0 ? characters[index - 1] : " "
                 let after = index + 1 < characters.count ? characters[index + 1] : " "

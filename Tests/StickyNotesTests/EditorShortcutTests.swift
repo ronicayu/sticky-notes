@@ -66,7 +66,9 @@ import XCTest
 
     func testTheLinkKeyWrapsTheSelectionAndLeavesTheCaretInTheAddress() throws {
         let (editor, window) = editor("read the docs now", selection: NSRange(location: 9, length: 4))
-        NSPasteboard.general.clearContents()
+        let board = NSPasteboard(name: NSPasteboard.Name("sticky-shortcut-\(UUID().uuidString)"))
+        addTeardownBlock { board.releaseGlobally() }
+        editor.textView.pasteboard = board
 
         XCTAssertTrue(try press("k", [.command, .option], in: window, to: editor.textView))
 

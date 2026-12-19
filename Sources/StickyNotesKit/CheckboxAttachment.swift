@@ -188,6 +188,9 @@ final class TodoTextView: NSTextView {
     /// Turn pasteboard contents into an attachment and return the markdown to
     /// insert, or nil to let the paste proceed normally. Set by the controller,
     /// which owns the store the file has to be written next to.
+    /// Where paste and the link key read from. The general pasteboard, except in tests.
+    var pasteboard: NSPasteboard = .general
+
     var attachmentHandler: ((NSPasteboard) -> String?)?
 
     /// Turns a note-relative attachment path into a file URL. Set by the
@@ -199,27 +202,27 @@ final class TodoTextView: NSTextView {
     /// that is the usual reason to paste a URL onto words; anything else
     /// pastes normally.
     override func paste(_ sender: Any?) {
-        if let markdown = attachmentHandler?(NSPasteboard.general) {
+        if let markdown = attachmentHandler?(pasteboard) {
             insertAsParagraph(markdown)
             return
         }
-        if let markdown = richMarkdown(from: NSPasteboard.general) {
+        if let markdown = richMarkdown(from: pasteboard) {
             insertText(markdown)
             return
         }
         let selection = selectedRange()
         guard selection.length > 0,
-              let pasted = NSPasteboard.general.string(forType: .string)?
+              let pasted = pasteboard.string(forType: .string)?
                   .trimmingCharacters(in: .whitespacesAndNewlines),
               isLinkLike(pasted) else {
-            super.paste(sender)
+            pasteFromBoard(sender)
             return
         }
 
         let selected = (string as NSString).substring(with: selection)
         // Don't nest a link inside a link.
         guard !selected.contains("]("), !isLinkLike(selected) else {
-            super.paste(sender)
+            pasteFromBoard(sender)
             return
         }
 
@@ -228,6 +231,11 @@ final class TodoTextView: NSTextView {
         textStorage?.replaceCharacters(in: selection, with: replacement)
         didChangeText()
         setSelectedRange(NSRange(location: selection.location + (replacement as NSString).length, length: 0))
+    }
+
+    private func pasteFromBoard(_ sender: Any?) {
+        if pasteboard === NSPasteboard.general { super.paste(sender); return }
+        _ = readSelection(from: pasteboard)
     }
 
     /// The Markdown for rich text or HTML on the pasteboard, or nil when it holds only plain text,
@@ -244,7 +252,7 @@ final class TodoTextView: NSTextView {
 
     /// Plain text, whatever else is on the pasteboard: the text is put in as it is.
     override func pasteAsPlainText(_ sender: Any?) {
-        guard !hasMarkedText(), let text = NSPasteboard.general.string(forType: .string) else {
+        guard !hasMarkedText(), let text = pasteboard.string(forType: .string) else {
             super.pasteAsPlainText(sender)
             return
         }
@@ -305,7 +313,7 @@ final class TodoTextView: NSTextView {
         case .heading(let level):
             return apply { MarkdownEditing.toggleHeading($0, selection: $1, level: level, allowsFrontmatter: allowsFrontmatter) }
         case .link:
-            let clipboard = NSPasteboard.general.string(forType: .string)
+            let clipboard = pasteboard.string(forType: .string)
             return apply { MarkdownEditing.link($0, selection: $1, clipboardURL: clipboard) }
         }
     }

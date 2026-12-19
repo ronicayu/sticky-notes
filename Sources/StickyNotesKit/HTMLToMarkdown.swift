@@ -197,14 +197,15 @@ private struct HTMLConverter {
             }
             pendingMarker = String(repeating: "\t", count: depth) + marker
         case "a":
-            if let target = attribute("href", in: attributes), !target.isEmpty, !target.hasPrefix("javascript:") {
+            if let target = attribute("href", in: attributes), let destination = RichPaste.linkDestination(target) {
                 beginLineIfNeeded()
-                links.append(Link(target: target, start: line.count))
+                links.append(Link(target: destination, start: line.count))
             } else {
                 links.append(Link(target: "", start: line.count))
             }
         case "img":
-            if let source = attribute("src", in: attributes), !source.hasPrefix("data:"), !source.isEmpty {
+            if let source = attribute("src", in: attributes), !source.hasPrefix("data:"), !source.isEmpty,
+               !isTiny(attributes) {
                 beginLineIfNeeded()
                 let alt = attribute("alt", in: attributes) ?? ""
                 line += "![\(alt)](\(source))"
@@ -280,15 +281,30 @@ private struct HTMLConverter {
         let characters = Array(line)
         let inner = String(characters[(start + marker.count)...])
         let head = String(characters[..<start])
-        let core = inner.trimmingCharacters(in: .whitespaces)
+        var core = inner.trimmingCharacters(in: .whitespaces)
         if core.isEmpty {
             line = head + inner
             return
         }
-        let lead = String(inner.prefix { $0 == " " })
-        let trail = String(inner.reversed().prefix { $0 == " " })
+        var lead = String(inner.prefix { $0 == " " })
+        var trail = String(inner.reversed().prefix { $0 == " " })
+        if marker != "`" {
+            let (before, middle, after) = RichPaste.splitEdgePunctuation(core)
+            if !middle.isEmpty { lead += before; core = middle; trail = after + trail }
+        }
         line = head + lead + marker + core + marker + trail
-        wroteSpace = !trail.isEmpty
+        wroteSpace = trail.last == " "
+    }
+
+    /// A one-pixel picture is a tracker, not content.
+    private func isTiny(_ attributes: String) -> Bool {
+        for name in ["width", "height"] {
+            if let value = attribute(name, in: attributes), let size = Double(value.filter { $0.isNumber || $0 == "." }), size <= 2,
+               !value.contains("%") {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: Attributes and entities

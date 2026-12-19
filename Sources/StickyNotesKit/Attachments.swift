@@ -103,6 +103,13 @@ enum Attachments {
             return markdown(for: reference, isImage: isImageExtension(fileURL.pathExtension))
         }
 
+        // Cells and styled text that a program also copies as a picture of themselves: the text
+        // is what was meant. A picture alone, or a file, is pasted as one.
+        if let text = pasteboard.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+
         // Raw image data — a screenshot, or a copy out of another app. Prefer
         // PNG, which is lossless and what macOS screenshots already are.
         guard pasteboard.canReadObject(forClasses: [NSImage.self], options: nil) else { return nil }

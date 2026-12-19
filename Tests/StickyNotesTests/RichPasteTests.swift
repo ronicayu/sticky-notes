@@ -52,7 +52,7 @@ final class RichPasteTests: XCTestCase {
     }
 
     func testWordsThatLookLikeMarkdownAreEscaped() {
-        XCTAssertEqual(converted("<p>2 * 3 and snake_case_name</p><p># not a heading</p>", plain: "x"), "2 \\* 3 and snake_case_name\n\n\\# not a heading")
+        XCTAssertEqual(converted("<p>2 * 3 and snake_case_name <b>ok</b></p><p># not a heading</p>", plain: "x"), "2 \\* 3 and snake_case_name **ok**\n\n\\# not a heading")
     }
 
     func testBrowserFragmentMarkersAndScriptsAreHandled() {
@@ -97,51 +97,104 @@ final class RichPasteTests: XCTestCase {
         return view
     }
 
-    func testPasteInsertsMarkdownAsOneUndoStep() {
-        let view = textView("Hello ")
-        view.setSelectedRange(NSRange(location: 6, length: 0))
-        let general = NSPasteboard.general
-        let saved = general.pasteboardItems?.compactMap { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
-        defer {
-            general.clearContents()
-            for pair in saved?.first ?? [] { general.setData(pair.1, forType: pair.0) }
-        }
-        general.clearContents()
-        general.setData(Data("<p>a <b>bold</b> move</p>".utf8), forType: .html)
-        general.setString("a bold move", forType: .string)
-        view.paste(nil)
+    private func paste(into text: String, at caret: Int? = nil, from board: NSPasteboard, plain: Bool = false) -> TodoTextView {
+        let view = textView(text)
+        view.pasteboard = board
+        view.setSelectedRange(NSRange(location: caret ?? (text as NSString).length, length: 0))
+        plain ? view.pasteAsPlainText(nil) : view.paste(nil)
+        return view
+    }
+
+    func testPasteInsertsMarkdownAndLeavesTheCaretAfterIt() {
+        let view = paste(into: "Hello ", from: board(html: "<p>a <b>bold</b> move</p>", plain: "a bold move"))
         XCTAssertEqual(view.string, "Hello a **bold** move")
         XCTAssertEqual(view.selectedRange(), NSRange(location: 21, length: 0))
     }
 
     func testPasteAsPlainTextKeepsThePlainText() {
-        let view = textView("")
-        let general = NSPasteboard.general
-        let saved = general.pasteboardItems?.compactMap { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
-        defer {
-            general.clearContents()
-            for pair in saved?.first ?? [] { general.setData(pair.1, forType: pair.0) }
-        }
-        general.clearContents()
-        general.setData(Data("<p>a <b>bold</b> move</p>".utf8), forType: .html)
-        general.setString("a bold move", forType: .string)
-        view.pasteAsPlainText(nil)
+        let view = paste(into: "", from: board(html: "<p>a <b>bold</b> move</p>", plain: "a bold move"), plain: true)
         XCTAssertEqual(view.string, "a bold move")
     }
 
     func testHeadingPastedMidLineLosesItsMark() {
-        let view = textView("Intro: ")
-        view.setSelectedRange(NSRange(location: 7, length: 0))
-        let general = NSPasteboard.general
-        let saved = general.pasteboardItems?.compactMap { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
-        defer {
-            general.clearContents()
-            for pair in saved?.first ?? [] { general.setData(pair.1, forType: pair.0) }
-        }
-        general.clearContents()
-        general.setData(Data("<h1>Title</h1>".utf8), forType: .html)
-        general.setString("Titles", forType: .string)
-        view.paste(nil)
+        let view = paste(into: "Intro: ", from: board(html: "<h1>Title</h1>", plain: "Titles"))
         XCTAssertEqual(view.string, "Intro: Title")
+    }
+
+    // MARK: Code, terminal output and cells paste as they were copied
+
+    func testCodeCopiedFromAnEditorPastesExactly() {
+        let code = "def foo_bar(a, b):\n    return a * b"
+        let html = "<meta charset='utf-8'><div style=\"font-family: Menlo, monospace; white-space: pre;\">"
+            + "<div><span style=\"color:#00f\">def</span> foo_bar(a, b):</div>"
+            + "<div>&nbsp;&nbsp;&nbsp;&nbsp;<span>return</span> a * b</div></div>"
+        let view = paste(into: "", from: board(html: html, plain: code))
+        XCTAssertEqual(view.string, code)
+    }
+
+    func testTerminalOutputInAMonospacedFacePastesExactly() {
+        let output = "$ ls -la\ntotal 8\ndrwxr-xr-x  2 me  staff  64 Dec 20 notes"
+        let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let styled = NSAttributedString(string: output, attributes: [.font: mono])
+        let view = paste(into: "", from: board(rtf: styled, plain: output))
+        XCTAssertEqual(view.string, output)
+    }
+
+    func testBoldMonospacedTerminalTextStillPastesExactly() {
+        let bold = NSFontManager.shared.convert(NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), toHaveTrait: .boldFontMask)
+        let output = "error: failed"
+        let view = paste(into: "", from: board(rtf: NSAttributedString(string: output, attributes: [.font: bold]), plain: output))
+        XCTAssertEqual(view.string, output)
+    }
+
+    func testSpreadsheetCellsPasteWithTheirTabs() {
+        let cells = "Name\tQty\nApple\t3"
+        let html = "<table><tbody><tr><td><b>Name</b></td><td>Qty</td></tr><tr><td>Apple</td><td>3</td></tr></tbody></table>"
+        let view = paste(into: "", from: board(html: html, plain: cells))
+        XCTAssertEqual(view.string, cells)
+    }
+
+    func testHTMLOfDivsAndSpansOnlyPastesAsPlainText() {
+        let view = paste(into: "", from: board(html: "<div><span>one</span></div><div><span>  two</span></div>", plain: "one\n  two"))
+        XCTAssertEqual(view.string, "one\n  two")
+    }
+
+    // MARK: Markdown that reads the same everywhere
+
+    func testTagLikeWordsAreEscapedSoTheyStayVisible() {
+        XCTAssertEqual(converted("<p>Use the &lt;div&gt; tag, <b>now</b></p>", plain: "x"), "Use the \\<div> tag, **now**")
+    }
+
+    func testPunctuationAtTheEdgeOfEmphasisMovesOutsideTheMarks() {
+        XCTAssertEqual(converted("你好，<b>世界。</b>再见", plain: "x"), "你好，**世界**。再见")
+        let bold = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 12), toHaveTrait: .boldFontMask)
+        let rich = NSMutableAttributedString(string: "你好，", attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        rich.append(NSAttributedString(string: "世界。", attributes: [.font: bold]))
+        rich.append(NSAttributedString(string: "再见", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+        XCTAssertEqual(RichPaste.markdown(from: rich), "你好，**世界**。再见")
+    }
+
+    func testLinkTargetsWithSpacesOrParenthesesAreWrapped() {
+        XCTAssertEqual(
+            converted("<a href=\"https://en.wikipedia.org/wiki/Foo_(bar)\">Foo</a>", plain: "Foo"),
+            "[Foo](<https://en.wikipedia.org/wiki/Foo_(bar)>)")
+        XCTAssertEqual(
+            converted("<a href=\"https://x.test/a b\">A</a>", plain: "A"), "[A](<https://x.test/a b>)")
+    }
+
+    func testARelativeLinkKeepsOnlyItsText() {
+        XCTAssertEqual(converted("<p>see <a href=\"/wiki/Foo\">Foo</a> and <b>more</b></p>", plain: "x"), "see Foo and **more**")
+    }
+
+    func testTrackingPixelsAreDropped() {
+        XCTAssertEqual(
+            converted("<p>Hi <b>there</b></p><img src=\"https://track.example.com/o?id=1\" width=\"1\" height=\"1\">", plain: "x"),
+            "Hi **there**")
+    }
+
+    func testMarkdownTheTextAlreadyHasIsNotRewritten() {
+        for text in ["see [[Other Note]] and *this*", "some ~~gone~~ text"] {
+            XCTAssertNil(RichPaste.markdown(from: board(html: "<p>x <b>y</b></p>", plain: text)), text)
+        }
     }
 }
