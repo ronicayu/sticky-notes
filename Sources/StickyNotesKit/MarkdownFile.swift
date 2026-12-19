@@ -201,44 +201,131 @@ enum MarkdownFile {
     }
 
     private static func aliasItems(in text: String) -> [String] {
-        let lines = text.components(separatedBy: "\n")
+        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
         guard let colon = lines[0].firstIndex(of: ":") else { return [] }
-        let rest = String(lines[0][lines[0].index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rest = withoutComment(String(lines[0][lines[0].index(after: colon)...])).trimmingCharacters(in: .whitespaces)
         let items: [String]
         if rest.isEmpty {
             items = lines.dropFirst()
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map { withoutComment($0).trimmingCharacters(in: .whitespaces) }
                 .filter { $0 == "-" || $0.hasPrefix("- ") }
-                .map { unquote(String($0.dropFirst()).trimmingCharacters(in: .whitespaces)) }
-        } else if rest.first == "[", rest.last == "]" {
-            items = flowItems(String(rest.dropFirst().dropLast()))
+                .flatMap { scalar(String($0.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+        } else if rest.first == "[" {
+            // A flow list may run over several lines.
+            var flow = rest
+            for line in lines.dropFirst() where !flow.contains("]") || flowIsOpen(flow) {
+                flow += " " + withoutComment(line).trimmingCharacters(in: .whitespaces)
+            }
+            items = flowItems(flow)
         } else {
-            items = [unquote(rest)]
+            items = scalar(rest)
         }
         return items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    /// The comma-separated items of a flow list, where a quoted item may hold commas.
-    private static func flowItems(_ inner: String) -> [String] {
-        var items: [String] = []
-        var current = ""
+    /// One value: nothing for an empty or null one.
+    private static func scalar(_ raw: String) -> [String] {
+        if raw.isEmpty || raw == "~" || raw.lowercased() == "null" { return [] }
+        return [quotedValue(raw).value]
+    }
+
+    /// `text` without a trailing ` # comment`, where the `#` is outside any quotes.
+    private static func withoutComment(_ text: String) -> String {
         var quote: Character?
-        for character in inner {
+        var previous: Character = " "
+        var index = text.startIndex
+        while index < text.endIndex {
+            let character = text[index]
             if let open = quote {
-                current.append(character)
                 if character == open { quote = nil }
-            } else if character == "\"" || character == "'" {
+            } else if (character == "\"" || character == "'") && (previous.isWhitespace || "[,".contains(previous)) {
                 quote = character
-                current.append(character)
-            } else if character == "," {
-                items.append(current)
-                current = ""
+            } else if character == "#", previous.isWhitespace {
+                return String(text[..<index])
+            }
+            previous = character
+            index = text.index(after: index)
+        }
+        return text
+    }
+
+    /// A flow list whose closing bracket has not come yet, outside quotes.
+    private static func flowIsOpen(_ text: String) -> Bool {
+        var quote: Character?
+        var depth = 0
+        var previous: Character = "["
+        for character in text {
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if (character == "\"" || character == "'") && (previous.isWhitespace || "[,".contains(previous)) {
+                quote = character
+            } else if character == "[" {
+                depth += 1
+            } else if character == "]" {
+                depth -= 1
+            }
+            previous = character
+        }
+        return depth > 0
+    }
+
+    /// The items of a flow list. A quote opens an item only at its start, so an
+    /// apostrophe inside a word is just a letter.
+    private static func flowItems(_ flow: String) -> [String] {
+        var text = Substring(flow.trimmingCharacters(in: .whitespaces))
+        guard text.first == "[" else { return [] }
+        text = text.dropFirst()
+        var items: [String] = []
+        while true {
+            text = text.drop { $0.isWhitespace }
+            if text.isEmpty || text.first == "]" { break }
+            if text.first == "," { text = text.dropFirst(); continue }
+            if let open = text.first, open == "\"" || open == "'" {
+                let (value, rest) = quoted(text)
+                items.append(value)
+                text = rest.drop { $0 != "," && $0 != "]" }
             } else {
-                current.append(character)
+                let end = text.firstIndex { $0 == "," || $0 == "]" } ?? text.endIndex
+                items.append(String(text[..<end]).trimmingCharacters(in: .whitespaces))
+                text = text[end...]
             }
         }
-        items.append(current)
-        return items.map { unquote($0.trimmingCharacters(in: .whitespaces)) }
+        return items
+    }
+
+    /// A value that may be quoted, with the quotes and escapes taken off.
+    private static func quotedValue(_ raw: String) -> (value: String, rest: Substring) {
+        guard let open = raw.first, open == "\"" || open == "'" else { return (raw, "") }
+        return quoted(Substring(raw))
+    }
+
+    /// The quoted string at the start of `text` and what follows its closing quote.
+    /// `''` is a quote inside a single-quoted string; a backslash escapes in a double-quoted one.
+    private static func quoted(_ text: Substring) -> (String, Substring) {
+        let open = text.first!
+        var value = ""
+        var index = text.index(after: text.startIndex)
+        while index < text.endIndex {
+            let character = text[index]
+            let next = text.index(after: index)
+            if open == "'", character == "'" {
+                if next < text.endIndex, text[next] == "'" {
+                    value.append("'")
+                    index = text.index(after: next)
+                    continue
+                }
+                return (value, text[next...])
+            }
+            if open == "\"", character == "\\", next < text.endIndex {
+                value.append(text[next])
+                index = text.index(after: next)
+                continue
+            }
+            if open == "\"", character == "\"" { return (value, text[next...]) }
+            value.append(character)
+            index = next
+        }
+        return (value, "")
     }
 
     // MARK: - Reading blocks

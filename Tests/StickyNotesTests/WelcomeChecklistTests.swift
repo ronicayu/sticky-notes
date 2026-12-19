@@ -84,6 +84,7 @@ import XCTest
     func testTheWelcomeNoteShowsAllItsTextAtItsOwnSize() throws {
         let controller = try openWelcome()
         let window = try XCTUnwrap(controller.window)
+        controller.visibleScreenFrames = { [NSRect(x: 0, y: 0, width: 1440, height: 900)] }
         window.contentView?.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(controller.textView.enclosingScrollView)
 

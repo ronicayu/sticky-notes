@@ -58,6 +58,35 @@ final class AliasTests: XCTestCase {
         XCTAssertEqual(try noteWithAliases("tags: [a]").0.aliases, [])
     }
 
+    func testAnApostropheInsideAWordDoesNotOpenAQuote() throws {
+        XCTAssertEqual(try noteWithAliases("aliases: [Bob's notes, Other]").0.aliases, ["Bob's notes", "Other"])
+        XCTAssertEqual(try noteWithAliases("aliases: [\"Say \\\"hi\\\"\", 'it''s', plain]").0.aliases,
+                       ["Say \"hi\"", "it's", "plain"])
+    }
+
+    func testAFlowListMayRunOverSeveralLines() throws {
+        XCTAssertEqual(try noteWithAliases("aliases: [One,\n  Two,\n  'Three, four']").0.aliases, ["One", "Two", "Three, four"])
+    }
+
+    func testNullAndTrailingCommentsReadAsWhatTheyMean() throws {
+        XCTAssertEqual(try noteWithAliases("aliases: null").0.aliases, [])
+        XCTAssertEqual(try noteWithAliases("aliases: ~").0.aliases, [])
+        XCTAssertEqual(try noteWithAliases("aliases:").0.aliases, [])
+        XCTAssertEqual(try noteWithAliases("aliases: [One, Two] # old names").0.aliases, ["One", "Two"])
+        XCTAssertEqual(try noteWithAliases("aliases: One # old name").0.aliases, ["One"])
+        XCTAssertEqual(try noteWithAliases("aliases:\n  - One # first\n  - 'Two # kept'").0.aliases, ["One", "Two # kept"])
+        XCTAssertEqual(try noteWithAliases("aliases: [C#, F# notes]").0.aliases, ["C#", "F# notes"])
+    }
+
+    func testAliasesAreReadOnceWhenTheNoteLoads() throws {
+        var (note, _) = try noteWithAliases("aliases: [Shopping]")
+        XCTAssertEqual(note.aliases, ["Shopping"])
+        note.preserved.layout = [.verbatim("aliases: [Errands]")]
+        XCTAssertEqual(note.aliases, ["Errands"])
+        note.preserved = PreservedFrontmatter()
+        XCTAssertEqual(note.aliases, [])
+    }
+
     func testTheSwitcherFindsANoteByAnAlias() throws {
         let (note, _) = try noteWithAliases("aliases: [Shopping]")
         let other = Note.makeNew(frame: .zero, now: clock.now())
