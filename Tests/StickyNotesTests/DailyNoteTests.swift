@@ -406,6 +406,6 @@ final class DailyNoteTests: XCTestCase {
 
         let merged = try read("2026-08-26.md", in: dir)
         let key = NoteStore.lineageKey(dir.appendingPathComponent("2026-08-26.md"))
-        XCTAssertTrue(WriteLineage.isNewest(NoteStore.contentHash(body: merged), for: key))
+        XCTAssertTrue(WriteLineage.shared.isNewest(NoteStore.contentHash(body: merged), for: key))
     }
 }

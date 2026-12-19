@@ -188,7 +188,6 @@ final class JSONMigrationTests: XCTestCase {
         XCTAssertEqual(store.loadTrashed().map(\.id), [note.id])
         XCTAssertEqual(try files(".trash", ext: "json").count, 0)
         // This Mac put the note in its trash.
-        for converted in try files(".trash", ext: "md") { TrashLedger.record(converted) }
         XCTAssertEqual(store.purgeExpiredTrash(), 0)
         XCTAssertEqual(store.loadTrashed().count, 1)
 
@@ -451,14 +450,8 @@ final class JSONMigrationTests: XCTestCase {
             [NoteStore.ConflictVersionHandle(url: copy, markResolved: { resolved = true })]
         }
 
-        // The conversion is not an edit of the person's: the text is shown, not written.
         XCTAssertEqual(store.resolveConflicts(), 1)
-        XCTAssertFalse(resolved)
-        let shown = try XCTUnwrap(store.loadActive().first)
-        XCTAssertTrue(shown.content.contains("written on the other Mac"))
 
-        store.save(shown)
-        store.resolveConflicts()
         XCTAssertTrue(resolved)
         XCTAssertTrue(try XCTUnwrap(store.loadActive().first).content.contains("written on the other Mac"))
     }

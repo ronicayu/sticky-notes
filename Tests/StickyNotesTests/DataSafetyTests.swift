@@ -811,7 +811,7 @@ final class ConflictSweepTests: XCTestCase {
         note.updatedAt = Date()
         store.save(note)
 
-        WriteLineage.reset()
+        WriteLineage.shared.reset()
         let relaunched = NoteStore(rootURL: root)
         relaunched.conflictVersionsProvider = { _ in [typo] }
         relaunched.otherVersionsRemover = { _ in }

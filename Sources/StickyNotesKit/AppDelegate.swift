@@ -10,10 +10,14 @@ import AppKit
     /// suite and a fixed clock.
     public convenience override init() {
         let settings = Settings(defaults: .standard)
-        WriteLineage.useFile(settings.writeLineageURL)
         let root = settings.preferredStorageRoot
-        TrashLedger.useFile(
-            settings.trashLedgerURL, seedingFrom: root.appendingPathComponent(".trash", isDirectory: true))
+        // An earlier version left this file; the trash it filled is this Mac's to purge.
+        // On a fresh install the trash holds what another Mac put there.
+        let earlierVersionRan = FileManager.default.fileExists(atPath: settings.writeLineageURL.path)
+        WriteLineage.shared.useFile(settings.writeLineageURL)
+        TrashLedger.shared.useFile(
+            settings.trashLedgerURL,
+            seedingFrom: earlierVersionRan ? root.appendingPathComponent(".trash", isDirectory: true) : nil)
         self.init(
             store: NoteStore(rootURL: root),
             settings: settings,
@@ -100,7 +104,7 @@ import AppKit
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        WriteLineage.saveNow()
+        WriteLineage.shared.saveNow()
     }
 
     /// The lineage is saved on a long delay, so a sleep saves it at once: the Mac
@@ -108,7 +112,7 @@ import AppKit
     private func saveLineageBeforeSleep() {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { _ in WriteLineage.saveNow() }
+        ) { _ in WriteLineage.shared.saveNow() }
     }
 
     enum UnsavedNotesChoice { case keepTrying, quitAnyway }

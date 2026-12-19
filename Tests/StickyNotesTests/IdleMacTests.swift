@@ -27,7 +27,8 @@ final class IdleMacTests: XCTestCase {
     }
 
     private func makeMac() -> NoteStore {
-        let store = NoteStore(rootURL: root.appendingPathComponent("vault"), clock: clock)
+        let store = NoteStore(
+            rootURL: root.appendingPathComponent("vault"), clock: clock, lineage: WriteLineage(), trashLedger: TrashLedger())
         store.offMain = .inline
         stores.append(store)
         return store
@@ -44,7 +45,7 @@ final class IdleMacTests: XCTestCase {
             .first { (try? String(contentsOf: $0, encoding: .utf8))?.contains(note.id.uuidString) == true })
     }
 
-    private func version(of note: Note, content: String, savedOn computer: String? = nil) throws -> URL {
+    private func version(of note: Note, content: String) throws -> URL {
         let url = versionsFolder.appendingPathComponent("version-\(UUID().uuidString).md")
         let text = "---\nid: \(note.id.uuidString)\nupdated: 2030-01-01T00:00:00Z\n---\n\(content)\n"
         try text.write(to: url, atomically: true, encoding: .utf8)
@@ -75,7 +76,9 @@ final class IdleMacTests: XCTestCase {
         }
     }
 
-    func testAnIdleMacWritesNothingWhileTheOtherMacIsTypedOn() throws {
+    /// The Mac that last wrote the note merges the versions on disk; any other Mac shows the
+    /// file as it is and leaves the versions alone, so two Macs never race one merge.
+    func testAMacWithNoWritesOfItsOwnLeavesTheFileAndItsVersionsAlone() throws {
         let macA = makeMac()
         let macB = makeMac()
         var note = newNote("first line")
@@ -83,10 +86,7 @@ final class IdleMacTests: XCTestCase {
         note.content = "first line\nsecond line"
         macA.save(note)
         let file = try fileURL(of: note, in: macA)
-        // Mac B has the note open and is idle.
         XCTAssertEqual(macB.loadActive().map(\.content), ["first line\nsecond line"])
-
-        // iCloud keeps an older save of A and a line from a third writer as conflict versions.
         let versions = Versions([
             try version(of: note, content: "first line"),
             try version(of: note, content: "first line\nline from the laptop")
@@ -95,10 +95,9 @@ final class IdleMacTests: XCTestCase {
         let before = try snapshotOfFile(file)
         let bytesOfTheVersions = try versions.urls.map { try Data(contentsOf: $0) }
 
-        XCTAssertEqual(macB.resolveConflicts(), 1, "the merge is made, in memory")
+        XCTAssertEqual(macB.resolveConflicts(), 0)
         macB.handleFileSystemEvent(.all)
         macB.resolveConflictsInBackground(files: [file])
-        macB.resolveConflicts()
         clock.advance(by: 120)
         macB.resolveConflicts()
 
@@ -108,41 +107,112 @@ final class IdleMacTests: XCTestCase {
         XCTAssertEqual(versions.resolved, 0, "nothing is marked resolved")
         XCTAssertEqual(versions.removals, 0, "no version is removed")
         XCTAssertEqual(try versions.urls.map { try Data(contentsOf: $0) }, bytesOfTheVersions)
-        XCTAssertFalse(macB.isLocallyEdited(id: note.id))
-        let shown = try XCTUnwrap(macB.loadNote(id: note.id)).content
-        XCTAssertTrue(shown.contains("second line") && shown.contains("line from the laptop"), shown)
+        XCTAssertEqual(try XCTUnwrap(macB.loadNote(id: note.id)).content, "first line\nsecond line")
+
+        // The Mac that wrote the file does merge them.
+        versions.install(on: macA)
+        XCTAssertEqual(macA.resolveConflicts(), 1)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("line from the laptop"))
+        XCTAssertEqual(versions.resolved, 2)
     }
 
-    func testTheFirstEditOnTheIdleMacWritesTheMergeOnceAndResolvesTheVersions() throws {
+    func testAFileThatAnotherMacWroteGivesNoAuthorityAfterThisMacSavedItEarlier() throws {
         let macA = makeMac()
         let macB = makeMac()
-        let note = newNote("first line\nsecond line")
+        var note = newNote("first line")
         macA.save(note)
+        note.content = "first line\nwritten on B"
+        macB.save(note)
         let file = try fileURL(of: note, in: macA)
-        _ = macB.loadActive()
-        let versions = Versions([try version(of: note, content: "first line\nsecond line\nline from the laptop")])
-        versions.install(on: macB)
-        macB.resolveConflicts()
+        let versions = Versions([try version(of: note, content: "first line\nline from the laptop")])
+        versions.install(on: macA)
+        let before = try snapshotOfFile(file)
+
+        XCTAssertEqual(macA.resolveConflicts(), 0, "B wrote the file since A's save")
+
+        XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes)
         XCTAssertEqual(versions.resolved, 0)
-
-        // The person types on B: the window shows the merge and saves it with the typing.
-        var shown = try XCTUnwrap(macB.loadNote(id: note.id))
-        shown.content += "\ntyped on B"
-        let fingerprint = try XCTUnwrap(macB.snapshot(id: note.id)).fingerprint
-        guard case .saved = macB.save(shown, expecting: fingerprint) else { return XCTFail("the edit was not saved") }
-
-        let written = try String(contentsOf: file, encoding: .utf8)
-        for line in ["first line", "second line", "line from the laptop", "typed on B"] {
-            XCTAssertEqual(written.components(separatedBy: line).count - 1, 1, "\(line) in: \(written)")
-        }
-        XCTAssertFalse(written.contains("Conflicted copy"), written)
-        XCTAssertTrue(macB.isLocallyEdited(id: note.id))
-        XCTAssertEqual(versions.resolved, 1)
-        XCTAssertEqual(versions.removals, 1)
-        XCTAssertEqual(try XCTUnwrap(macB.loadNote(id: note.id)).content, shown.content)
+        XCTAssertEqual(versions.removals, 0)
     }
 
-    func testAWindowOnTheIdleMacShowsTheMergeAndWritesItOnlyWithTheFirstEdit() throws {
+    func testAMacKeepsItsAuthorityAfterARelaunchButNotOverAnotherMacsWrite() throws {
+        let lineageFile = root.appendingPathComponent("lineage-A.json")
+        let first = WriteLineage()
+        first.useFile(lineageFile)
+        let macA = NoteStore(
+            rootURL: root.appendingPathComponent("vault"), clock: clock, lineage: first, trashLedger: TrashLedger())
+        macA.offMain = .inline
+        stores.append(macA)
+        var note = newNote("first line")
+        macA.save(note)
+        let file = try fileURL(of: note, in: macA)
+        first.saveNow()
+
+        let relaunchedLineage = WriteLineage()
+        relaunchedLineage.useFile(lineageFile)
+        let relaunched = NoteStore(
+            rootURL: root.appendingPathComponent("vault"), clock: clock,
+            lineage: relaunchedLineage, trashLedger: TrashLedger())
+        relaunched.offMain = .inline
+        stores.append(relaunched)
+        let versions = Versions([try version(of: note, content: "first line\nline from the laptop")])
+        versions.install(on: relaunched)
+
+        XCTAssertEqual(relaunched.resolveConflicts(), 1, "the file is still the one this Mac wrote")
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("line from the laptop"))
+
+        // Another Mac writes after that: the relaunched Mac has no say over its conflicts.
+        let macB = makeMac()
+        note.content = "first line\nwritten on B"
+        macB.save(note)
+        let otherVersions = Versions([try version(of: note, content: "first line\nanother line")])
+        otherVersions.install(on: relaunched)
+        let before = try snapshotOfFile(file)
+        XCTAssertEqual(relaunched.resolveConflicts(), 0)
+        XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes)
+        XCTAssertEqual(otherVersions.resolved, 0)
+    }
+
+    /// The window of an idle Mac has the caret in the note while the other Mac types. Losing
+    /// the key takes the other Mac's text in; that must not write it back.
+    func testAnIdleMacWhoseWindowHasTheCaretWritesNothingWhenItLosesTheKey() throws {
+        let macA = makeMac()
+        let macB = makeMac()
+        var note = newNote("first line")
+        macA.save(note)
+        let file = try fileURL(of: note, in: macA)
+        let document = NoteDocument(
+            note: try XCTUnwrap(macB.loadNote(id: note.id)), repository: macB, scheduler: scheduler, clock: clock)
+        document.isEditing = { true }
+
+        note.content = "first line\ntyped on A"
+        macA.save(note)
+        document.storeDidChange()
+        XCTAssertNotNil(document.pendingExternal, "held while the caret is in the note")
+        let before = try snapshotOfFile(file)
+
+        document.isEditing = { false }
+        _ = document.blur()
+        scheduler.advance(by: 60)
+        document.flush()
+
+        XCTAssertEqual(document.buffer.content, "first line\ntyped on A")
+        let after = try snapshotOfFile(file)
+        XCTAssertEqual(after.bytes, before.bytes)
+        XCTAssertEqual(after.modified, before.modified)
+        XCTAssertFalse(macB.lineage.history(for: NoteStore.lineageKey(file)).entries.contains {
+            $0.full == NoteStore.contentHash(try! XCTUnwrap(macB.loadNote(id: note.id)))
+        }, "no write of B is recorded")
+
+        // Nor does it gain authority over a conflict of that file.
+        let versions = Versions([try version(of: note, content: "first line\nline from the laptop")])
+        versions.install(on: macB)
+        XCTAssertEqual(macB.resolveConflicts(), 0)
+        XCTAssertEqual(try snapshotOfFile(file).bytes, before.bytes)
+        XCTAssertEqual(versions.resolved, 0)
+    }
+
+    func testTheFirstEditOnAnIdleMacIsAWriteOfItsOwn() throws {
         let macA = makeMac()
         let macB = makeMac()
         let note = newNote("first line")
@@ -150,50 +220,14 @@ final class IdleMacTests: XCTestCase {
         let file = try fileURL(of: note, in: macA)
         let document = NoteDocument(
             note: try XCTUnwrap(macB.loadNote(id: note.id)), repository: macB, scheduler: scheduler, clock: clock)
-        let versions = Versions([try version(of: note, content: "first line\nline from the laptop")])
-        versions.install(on: macB)
-        let before = try snapshotOfFile(file)
 
-        macB.resolveConflicts()
-        document.storeDidChange()
-        document.blur()
-        scheduler.advance(by: 60)
-        document.flush()
-
-        XCTAssertEqual(
-            document.buffer.content.trimmingCharacters(in: .whitespacesAndNewlines), "first line\nline from the laptop")
-        let idle = try snapshotOfFile(file)
-        XCTAssertEqual(idle.bytes, before.bytes)
-        XCTAssertEqual(idle.modified, before.modified)
-        XCTAssertEqual(versions.resolved, 0)
-
-        document.setBody(document.buffer.content + "typed on B")
+        document.setBody("first line\ntyped on B")
         scheduler.advance(by: NoteDocument.debounce + 1)
 
-        let written = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertTrue(written.contains("line from the laptop") && written.contains("typed on B"), written)
-        XCTAssertEqual(versions.resolved, 1)
-        XCTAssertEqual(versions.removals, 1)
-    }
-
-    func testAMergeThatIsHeldInMemoryGoesWhenTheFileChanges() throws {
-        let macA = makeMac()
-        let macB = makeMac()
-        var note = newNote("first line")
-        macA.save(note)
-        _ = macB.loadActive()
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("typed on B"))
         let versions = Versions([try version(of: note, content: "first line\nline from the laptop")])
         versions.install(on: macB)
-        macB.resolveConflicts()
-        XCTAssertTrue(try XCTUnwrap(macB.loadNote(id: note.id)).content.contains("line from the laptop"))
-
-        // Mac A is typed on and iCloud brings the file to B: the held merge no longer applies.
-        note.content = "first line\ntyped on A"
-        macA.save(note)
-        versions.urls = []
-        macB.handleFileSystemEvent(.all)
-
-        XCTAssertEqual(try XCTUnwrap(macB.loadNote(id: note.id)).content, "first line\ntyped on A")
+        XCTAssertEqual(macB.resolveConflicts(), 1, "B wrote the file now")
     }
 
     // MARK: - Trash
@@ -204,18 +238,60 @@ final class IdleMacTests: XCTestCase {
         let mine = newNote("trashed here")
         let theirs = newNote("trashed on the other Mac")
         macA.save(mine)
-        macA.save(theirs)
-        // The other Mac's file reaches the trash by sync: this Mac did not put it there.
-        let theirFile = try fileURL(of: theirs, in: macA)
-        let inTrash = macA.trashURL.appendingPathComponent(theirFile.lastPathComponent)
-        try fm.moveItem(at: theirFile, to: inTrash)
+        macB.save(theirs)
         macA.discardActive(mine)
-        _ = macB
+        macB.discardActive(theirs)
 
         let later = clock.now().addingTimeInterval(NoteStore.trashRetention + 3600)
         XCTAssertEqual(macA.purgeExpiredTrash(now: later), 1)
 
         XCTAssertEqual(macA.loadTrashed().map(\.id), [theirs.id], "only the file this Mac trashed is purged")
+    }
+
+    func testARestoredNoteIsNoLongerInTheLedger() throws {
+        let store = makeMac()
+        let note = newNote("kept")
+        store.save(note)
+        store.discardActive(note)
+        let trashed = try XCTUnwrap(store.loadTrashed().first)
+        let file = try XCTUnwrap(fm.contentsOfDirectory(at: store.trashURL, includingPropertiesForKeys: nil).first)
+        XCTAssertTrue(store.trashLedger.contains(file))
+
+        store.restoreFromTrash(trashed)
+
+        XCTAssertFalse(store.trashLedger.contains(file))
+    }
+
+    func testTheTrashLedgerSurvivesARelaunch() throws {
+        let file = root.appendingPathComponent("trash-ledger.json")
+        let trashed = root.appendingPathComponent("vault/.trash/a.md")
+        let ledger = TrashLedger()
+        ledger.useFile(file)
+        ledger.record(trashed)
+
+        let relaunched = TrashLedger()
+        relaunched.useFile(file)
+        XCTAssertTrue(relaunched.contains(trashed))
+        relaunched.forget(trashed)
+
+        let again = TrashLedger()
+        again.useFile(file)
+        XCTAssertFalse(again.contains(trashed))
+    }
+
+    func testTheTrashLedgerTakesTheExistingTrashOnlyWhenAskedTo() throws {
+        let trash = root.appendingPathComponent("vault/.trash", isDirectory: true)
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let existing = trash.appendingPathComponent("old.md")
+        try "old".write(to: existing, atomically: true, encoding: .utf8)
+
+        let fresh = TrashLedger()
+        fresh.useFile(root.appendingPathComponent("fresh-ledger.json"))
+        XCTAssertFalse(fresh.contains(existing), "a fresh install does not claim the trash it finds")
+
+        let upgraded = TrashLedger()
+        upgraded.useFile(root.appendingPathComponent("upgraded-ledger.json"), seedingFrom: trash)
+        XCTAssertTrue(upgraded.contains(existing), "an earlier version's trash is this Mac's")
     }
 
     // MARK: - Welcome note
