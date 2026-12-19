@@ -47,9 +47,8 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         store.save(note)
         layout.set(NoteLayout(x: x, y: Double(top - height), width: 280, height: Double(height)), for: note.id)
         let controller = NoteWindowController(
-            note: note, store: store, layout: layout, clock: clock, scheduler: scheduler, onClosed: { _ in }
+            note: note, store: store, layout: layout, clock: clock, scheduler: scheduler, screens: { [screen] in [screen] }, onClosed: { _ in }
         )
-        controller.visibleScreenFrames = { [screen] in [screen] }
         controller.motionDuration = { _ in 0 }
         controllers.append(controller)
         return controller

@@ -291,7 +291,9 @@ import XCTest
         note.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: note.window))
 
         run("Find Note", in: palette)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        let swept = expectation(description: "the sweep after the command has run")
+        DispatchQueue.main.async { swept.fulfill() }
+        wait(for: [swept], timeout: 5)
 
         XCTAssertNil(desk.windowControllers[id], "the empty note was left on the desk")
         desk.switcher?.dismiss()
