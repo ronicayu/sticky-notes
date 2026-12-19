@@ -64,6 +64,62 @@ import XCTest
         XCTAssertTrue(editor.textView.usesFindBar)
     }
 
+    // MARK: - Input method composition
+
+    private func compose(_ draft: String, in editor: MarkdownEditorController) {
+        let location = editor.textView.selectedRange().location
+        editor.textView.setMarkedText(
+            draft, selectedRange: NSRange(location: (draft as NSString).length, length: 0),
+            replacementRange: NSRange(location: location, length: 0))
+        // A text view in a window reports each composition step like this.
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.textView))
+    }
+
+    func testUnfinishedPinyinIsNotHandedToTheDocument() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+
+        compose("n", in: editor)
+        compose("ni", in: editor)
+
+        XCTAssertTrue(editor.textView.hasMarkedText())
+        XCTAssertEqual(reported, [], "a draft the input method has not committed reached the document")
+    }
+
+    func testCommittedPinyinIsHandedToTheDocumentOnce() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+        compose("ni", in: editor)
+
+        editor.textView.insertText("你", replacementRange: editor.textView.markedRange())
+
+        XCTAssertEqual(reported, ["买你"])
+    }
+
+    func testAcceptingTheDraftAsItStandsHandsItToTheDocument() {
+        let editor = makeEditor("买")
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        var reported: [String] = []
+        editor.onTextChange = { reported.append($0) }
+        compose("ni", in: editor)
+
+        editor.textView.unmarkText()
+
+        XCTAssertEqual(reported, ["买ni"], "text the person committed never reached the document")
+    }
+
+    func testADraftThatLooksLikeALabelDoesNotOpenTheLabelList() {
+        let editor = makeEditor("")
+        compose("#wo", in: editor)
+
+        XCTAssertTrue(editor.textView.hasMarkedText())
+        XCTAssertFalse(editor.isShowingLabelCompletion)
+    }
+
     // MARK: - Escape
 
     private func editorInAWindow(_ options: MarkdownEditorController.Options = .note)

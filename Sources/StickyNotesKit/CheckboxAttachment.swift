@@ -21,6 +21,16 @@ protocol TodoTextViewDelegate: AnyObject {
 /// itself is never modified — the checkbox is purely a render layer.
 final class TodoTextView: NSTextView {
     weak var todoDelegate: TodoTextViewDelegate?
+
+    /// Called after an input method's marked text is accepted as it stands. That
+    /// path changes no characters, so AppKit sends no change notification for it.
+    var didUnmarkText: (() -> Void)?
+
+    override func unmarkText() {
+        let hadMarkedText = hasMarkedText()
+        super.unmarkText()
+        if hadMarkedText { didUnmarkText?() }
+    }
     private var checkboxElements: [NSRange: CheckboxAccessibilityElement] = [:]
 
     nonisolated static let leadingPaddingForCheckbox: CGFloat = 18

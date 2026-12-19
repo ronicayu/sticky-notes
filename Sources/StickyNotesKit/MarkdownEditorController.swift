@@ -110,6 +110,7 @@ final class SlashReplacement: NSObject {
         textView.delegate = self
         textStorage.delegate = self
         textView.todoDelegate = self
+        textView.didUnmarkText = { [weak self] in self?.reportTextHeldBackWhileComposing() }
         layoutManager.delegate = markerLayout
         textView.attachmentHandler = { [weak store] pasteboard in
             guard let store = store else { return nil }
@@ -156,6 +157,7 @@ final class SlashReplacement: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.orphanCheckQueued = false
+            self.reportTextHeldBackWhileComposing()
             if self.pendingEdit != nil && !self.textView.hasMarkedText() { self.restyleAfterEdit() }
         }
     }
@@ -249,7 +251,26 @@ final class SlashReplacement: NSObject {
     /// make must not open a menu for it.
     var isEditingProgrammatically = false
 
+    /// A change arrived while an input method was composing and was not passed on.
+    private var textHeldBackWhileComposing = false
+
+    /// Pass on text that was held back during a composition, once nothing is
+    /// marked any more. A composition can end without a change notification.
+    private func reportTextHeldBackWhileComposing() {
+        guard textHeldBackWhileComposing, !textView.hasMarkedText() else { return }
+        textHeldBackWhileComposing = false
+        onTextChange?(textView.string)
+        restyleAfterEdit()
+    }
+
     func textDidChange(_ notification: Notification) {
+        // Marked text is an input method's draft (unfinished pinyin, for one). It
+        // is not the person's text yet, so the document must not save it.
+        guard !textView.hasMarkedText() else {
+            textHeldBackWhileComposing = true
+            return
+        }
+        textHeldBackWhileComposing = false
         onTextChange?(textView.string)
         restyleAfterEdit()
         guard !isEditingProgrammatically else { return }
