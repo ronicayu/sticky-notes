@@ -100,6 +100,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
         add("Float on Top", #selector(toggleFloat), key: "f", modifiers: [.command, .option], to: menu)
         add("Translucent", #selector(toggleTranslucent), key: "t", modifiers: [.command, .option], to: menu)
         add("Collapse", #selector(toggleCollapse), key: "m", to: menu)
+        add("Fit to Text", #selector(fitToText), key: "", to: menu)
         menu.addItem(.separator())
         add(NoteMenu.archiveTitle, #selector(archive), key: "w", to: menu)
         menu.addItem(.separator())
@@ -123,6 +124,7 @@ extension DailyNoteWindowController: NoteMenuChrome {}
 
     @objc private func showActionPalette() { showActions() }
     @objc private func find() { keyChrome?.showFindBar() }
+    @objc private func fitToText() { keyNote()?.fitToText() }
     @objc private func showLabels() { keyNote()?.showLabelMenu() }
     @objc private func toggleCollapse() {
         guard !isKeyRepeat else { return }
@@ -191,6 +193,8 @@ extension DailyNoteWindowController: NoteMenuChrome {}
             return true
         case #selector(find):
             return !note.isCollapsed
+        case #selector(fitToText):
+            return keyNote().map { !$0.isCollapsed } ?? false
         case #selector(showLabels):
             return keyNote().map { !$0.isCollapsed } ?? false
         default:

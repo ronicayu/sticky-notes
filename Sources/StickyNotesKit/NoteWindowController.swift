@@ -101,10 +101,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private let pinButton: NSButton
     let titleField: FlushLeftTextField            // editable; visible expanded
     private let titleLabel: CenteredTitleLabel    // read-only; visible collapsed
-    private let dateLabel: NSTextField
+    let dateLabel: NSTextField
     let footerView: NSView
-    private let labelButton: NSButton
-    private let labelStack: NSStackView
+    let labelButton: NSButton
+    let labelStack: NSStackView
     /// Container that holds titleField + scrollView + footer. We collapse the
     /// note by forcing this view's height to 0; otherwise its subviews'
     /// constraints would keep dictating the window's minimum content height.
@@ -756,7 +756,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let target: CGFloat = shouldShow ? 1.0 : 0
         // A transparent button still takes clicks; on the collapsed bar they
         // would expand, recolor or archive the note instead of moving it.
-        for button in [archiveButton, expandButton, colorButton, pinButton, labelButton] {
+        for button in [archiveButton, expandButton, colorButton, pinButton] {
             button.isHidden = geometry.collapsed
         }
         setFooter(shown: shouldShow, animated: animated)
@@ -767,7 +767,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                 expandButton.animator().alphaValue = target
                 colorButton.animator().alphaValue = target
                 pinButton.animator().alphaValue = target
-                labelButton.animator().alphaValue = target
                 resizeGrip.animator().alphaValue = target
             }
         } else {
@@ -776,28 +775,29 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             colorButton.alphaValue = target
             pinButton.alphaValue = target
             resizeGrip.alphaValue = target
-            labelButton.alphaValue = target
         }
     }
 
-    /// The footer fades in and out in the space it always has, so the text above
-    /// it never moves. While it is out it takes no clicks.
+    /// The date and the tag button fade in and out in the space the footer always
+    /// has, so the text above it never moves; while they are out they take no
+    /// clicks. The label chips stay for a note that has labels.
     private func setFooter(shown: Bool, animated: Bool) {
         isFooterShown = shown
+        let faded: [NSView] = [dateLabel, labelButton]
+        let visible = shown && !geometry.collapsed
         let duration = animated ? motionDuration(0.16) : 0
-        if shown { footerView.isHidden = false }
+        if visible { faded.forEach { $0.isHidden = false } }
         guard duration > 0 else {
-            footerView.alphaValue = shown ? 1 : 0
-            footerView.isHidden = !shown
+            faded.forEach { $0.alphaValue = visible ? 1 : 0; $0.isHidden = !visible }
             return
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
-            footerView.animator().alphaValue = shown ? 1 : 0
+            faded.forEach { $0.animator().alphaValue = visible ? 1 : 0 }
         }
         _ = scheduler.schedule(after: duration) { [weak self] in
-            guard let self = self, !self.isFooterShown else { return }
-            self.footerView.isHidden = true
+            guard let self = self, !(self.isFooterShown && !self.geometry.collapsed) else { return }
+            faded.forEach { $0.isHidden = true }
         }
     }
 

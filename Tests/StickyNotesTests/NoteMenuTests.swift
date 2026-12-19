@@ -97,6 +97,7 @@ import XCTest
             ("Float on Top", "f", [.command, .option]),
             ("Translucent", "t", [.command, .option]),
             ("Collapse", "m", .command),
+            ("Fit to Text", "", .command),
             ("Archive", "w", .command),
             ("Next Note", "`", .command),
             ("Previous Note", "~", [.command, .shift])

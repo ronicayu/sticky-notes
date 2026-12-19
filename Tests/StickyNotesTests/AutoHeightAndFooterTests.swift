@@ -260,60 +260,95 @@ private final class Counter: @unchecked Sendable { var count = 0 }
 
     // MARK: - Footer
 
+    private func hover(_ controller: NoteWindowController) throws -> HoverTrackingView {
+        try XCTUnwrap(controller.window?.contentView as? HoverTrackingView)
+    }
+
     func testTheFooterShowsOnlyWhilePointerIsOverTheNote() throws {
         let controller = makeNote()
         let window = try XCTUnwrap(controller.window)
-        let hover = try XCTUnwrap(window.contentView as? HoverTrackingView)
         let area = try XCTUnwrap(controller.textView.enclosingScrollView)
+        let hover = try hover(controller)
 
         XCTAssertFalse(controller.isFooterShown)
-        XCTAssertTrue(controller.footerView.isHidden)
+        XCTAssertTrue(controller.dateLabel.isHidden)
+        XCTAssertTrue(controller.labelButton.isHidden)
         window.contentView?.layoutSubtreeIfNeeded()
         let restingArea = area.frame
 
         hover.onHoverChange?(true)
         XCTAssertTrue(controller.isFooterShown)
-        XCTAssertFalse(controller.footerView.isHidden)
-        XCTAssertEqual(controller.footerView.alphaValue, 1 as CGFloat)
+        XCTAssertFalse(controller.dateLabel.isHidden)
+        XCTAssertEqual(controller.dateLabel.alphaValue, 1 as CGFloat)
+        XCTAssertEqual(controller.labelButton.alphaValue, 1 as CGFloat)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(area.frame, restingArea, "the text area keeps its size")
 
         hover.onHoverChange?(false)
         XCTAssertFalse(controller.isFooterShown)
-        XCTAssertTrue(controller.footerView.isHidden)
+        XCTAssertTrue(controller.dateLabel.isHidden)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(area.frame, restingArea)
     }
 
-    func testAHiddenFooterTakesNoClicks() throws {
+    func testLabelChipsStayWhileTheRestOfTheFooterIsOut() throws {
+        var note = Note.makeNew(frame: .zero, now: clock.now())
+        note.content = "x"
+        note.labels = ["work"]
+        store.save(note)
+        layout.set(NoteLayout(x: 100, y: 600, width: 280, height: 200), for: note.id)
+        let controller = NoteWindowController(
+            note: note, store: store, layout: layout, clock: clock, scheduler: scheduler, onClosed: { _ in }
+        )
+        controller.motionDuration = { _ in 0 }
+        controllers.append(controller)
+
+        XCTAssertFalse(controller.isFooterShown)
+        XCTAssertEqual(controller.labelStack.arrangedSubviews.count, 1)
+        XCTAssertFalse(controller.labelStack.isHidden)
+        XCTAssertEqual(controller.labelStack.alphaValue, 1 as CGFloat)
+        XCTAssertTrue(controller.dateLabel.isHidden)
+        XCTAssertTrue(controller.labelButton.isHidden)
+    }
+
+    func testAHiddenFooterTakesNoClicksOnTheTagButton() throws {
         let controller = makeNote()
         let window = try XCTUnwrap(controller.window)
         window.contentView?.layoutSubtreeIfNeeded()
-        let center = controller.footerView.convert(
-            NSPoint(x: controller.footerView.bounds.midX, y: controller.footerView.bounds.midY), to: nil
-        )
-        let hit = window.contentView?.hitTest(window.contentView!.convert(center, from: nil))
-        XCTAssertFalse(hit?.isDescendant(of: controller.footerView) ?? false)
+        let content = try XCTUnwrap(window.contentView)
+        let spot = content.convert(NSPoint(x: controller.labelButton.bounds.midX, y: controller.labelButton.bounds.midY), from: controller.labelButton)
+        let hit = content.hitTest(spot)
+        XCTAssertFalse(hit === controller.labelButton)
     }
 
     func testACollapsedNoteShowsNoFooter() throws {
         let controller = makeNote()
-        let window = try XCTUnwrap(controller.window)
-        let hover = try XCTUnwrap(window.contentView as? HoverTrackingView)
+        let hover = try hover(controller)
         controller.toggleCollapse()
         hover.onHoverChange?(true)
-        XCTAssertFalse(controller.isFooterShown)
+        XCTAssertTrue(controller.dateLabel.isHidden)
+        XCTAssertTrue(controller.labelButton.isHidden)
     }
 
     func testTheFooterFadesWhenMotionIsAllowedAndSettlesHidden() throws {
         let controller = makeNote()
-        let window = try XCTUnwrap(controller.window)
-        let hover = try XCTUnwrap(window.contentView as? HoverTrackingView)
+        let hover = try hover(controller)
         controller.motionDuration = { $0 }
         hover.onHoverChange?(true)
         hover.onHoverChange?(false)
-        XCTAssertFalse(controller.footerView.isHidden, "the footer vanished with no fade")
+        XCTAssertFalse(controller.dateLabel.isHidden, "the footer vanished with no fade")
         scheduler.advance(by: 0.2)
-        XCTAssertTrue(controller.footerView.isHidden)
+        XCTAssertTrue(controller.dateLabel.isHidden)
+    }
+
+    func testTheFindBarsHeightIsInTheFit() throws {
+        let controller = makeNote(text: lines(12))
+        let before = controller.heightFittingText
+        controller.showFindBar()
+        let after = controller.heightFittingText
+        let bar = controller.textView.enclosingScrollView?.findBarView?.frame.height ?? 0
+        XCTAssertEqual(controller.textView.enclosingScrollView?.isFindBarVisible, true)
+        XCTAssertGreaterThan(bar, 0)
+        XCTAssertEqual(after - before, bar, accuracy: 0.5)
     }
 }
