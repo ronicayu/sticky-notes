@@ -306,7 +306,7 @@ final class OwnWriteLineageTests: XCTestCase {
         XCTAssertTrue(content.contains("added in Obsidian"), content)
     }
 
-    func testAnOlderOwnSaveIsMergedAfterARelaunchWhenNothingWasSaved() throws {
+    func testAnOlderOwnSaveIsLeftAloneWhenTheRecordOfWritesIsGone() throws {
         let (note, older) = try savedWithATypoFixed()
         store.stopWatching()
         WriteLineage.shared.reset()
@@ -316,9 +316,9 @@ final class OwnWriteLineageTests: XCTestCase {
         relaunched.conflictVersionsProvider = { _ in [older] }
         relaunched.otherVersionsRemover = { _ in }
 
-        XCTAssertEqual(relaunched.resolveConflicts(), 1)
+        XCTAssertEqual(relaunched.resolveConflicts(), 0)
 
-        XCTAssertTrue(try XCTUnwrap(relaunched.snapshot(id: note.id)?.note.content).contains("teh cat"))
+        XCTAssertFalse(try XCTUnwrap(relaunched.snapshot(id: note.id)?.note.content).contains("teh cat"))
     }
 
     func testTheSavedLineageIsBoundedAndIsKeptApartFromTheStorageRoots() throws {
