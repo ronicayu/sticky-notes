@@ -105,6 +105,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     let footerView: NSView
     let labelButton: NSButton
     let versionsButton: NSButton
+    /// Zero while the merge mark is hidden, so that it takes no room from the label chips.
+    private let versionsWidth: NSLayoutConstraint
     let labelStack: NSStackView
     /// Container that holds titleField + scrollView + footer. We collapse the
     /// note by forcing this view's height to 0; otherwise its subviews'
@@ -310,6 +312,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             symbol: "arrow.triangle.merge",
             tooltip: "Another version of this note exists. Click to merge it in."
         )
+        versionsWidth = versionsButton.widthAnchor.constraint(equalToConstant: 0)
         labelStack = NSStackView()
         labelStack.translatesAutoresizingMaskIntoConstraints = false
         labelStack.orientation = .horizontal
@@ -481,7 +484,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             labelStack.leadingAnchor.constraint(equalTo: dateLabel.trailingAnchor, constant: 6),
             versionsButton.trailingAnchor.constraint(equalTo: labelButton.leadingAnchor),
             versionsButton.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
-            versionsButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
+            versionsWidth,
             versionsButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
             labelStack.trailingAnchor.constraint(lessThanOrEqualTo: versionsButton.leadingAnchor, constant: -6),
@@ -1613,9 +1616,12 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let show = store.hasOtherVersions(id: note.id)
         versionsButton.isHidden = !show
         versionsButton.alphaValue = show ? 1 : 0
+        versionsWidth.constant = show ? NoteWindowController.chromeHitSize : 0
     }
 
     var isShowingOtherVersions: Bool { !versionsButton.isHidden }
+    /// The room the merge mark takes in the footer: none while it is hidden.
+    var versionsMarkerWidth: CGFloat { versionsWidth.constant }
     var hasOtherVersions: Bool { store.hasOtherVersions(id: note.id) }
 
     /// The person's command (the footer mark, or Note > Merge Other Versions): their action

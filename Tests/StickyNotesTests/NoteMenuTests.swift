@@ -142,6 +142,7 @@ import XCTest
         let controller = openNote()
         keyNote = controller
         XCTAssertFalse(controller.isShowingOtherVersions)
+        XCTAssertEqual(controller.versionsMarkerWidth, 0 as CGFloat, "a hidden marker takes no room from the label chips")
         let versions = try giveOtherVersion(to: controller)
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.activeURL, includingPropertiesForKeys: nil).first)
         let before = try Data(contentsOf: file)
@@ -149,6 +150,7 @@ import XCTest
         store.resolveConflicts()
 
         XCTAssertTrue(controller.isShowingOtherVersions, "the marker is not shown")
+        XCTAssertEqual(controller.versionsMarkerWidth, NoteWindowController.chromeHitSize)
         XCTAssertEqual(try Data(contentsOf: file), before, "the sweep wrote")
         menu.update()
         XCTAssertTrue(try item("Merge Other Versions").isEnabled)
@@ -158,6 +160,7 @@ import XCTest
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("from the other Mac"))
         XCTAssertEqual(versions.resolved(), 1)
         XCTAssertFalse(controller.isShowingOtherVersions, "the marker stays after the merge")
+        XCTAssertEqual(controller.versionsMarkerWidth, 0 as CGFloat)
         menu.update()
         XCTAssertFalse(try item("Merge Other Versions").isEnabled)
     }
