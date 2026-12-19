@@ -430,6 +430,7 @@ final class DailyDocument {
         url = DailyNote.resolvedURL(for: day, settings: settings)
         file.url = url
         setHasOtherVersions(false)
+        retryAsCommand = false
         // Before reading: a duplicate left by an earlier collision holds text
         // that belongs in the file about to be loaded.
         healDuplicates(now: now)
