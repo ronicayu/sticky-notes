@@ -37,7 +37,7 @@ import XCTest
             capture: CaptureCoordinator(desk: desk, store: store),
             storage: StorageCoordinator(store: store, settings: isolated.settings, desk: desk),
             undo: undo,
-            updates: UpdateService(bundle: Bundle(for: ActionPaletteTests.self))
+            updates: UpdateService(bundle: Bundle(for: ActionPaletteTests.self), settings: isolated.settings)
         )
         menuBar.install()
     }

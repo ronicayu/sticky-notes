@@ -33,6 +33,7 @@ final class Settings {
         static let showOverFullScreenApps = "showOverFullScreenApps"
         static let hideWhileScreenSharing = "hideWhileScreenSharing"
         static let nonActivatingNotePanels = "nonActivatingNotePanels"
+        static let receiveBetaUpdates = "receiveBetaUpdates"
     }
 
     var useICloud: Bool {
@@ -133,6 +134,13 @@ final class Settings {
     var hideWhileScreenSharing: Bool {
         get { defaults.bool(forKey: Keys.hideWhileScreenSharing) }
         set { defaults.set(newValue, forKey: Keys.hideWhileScreenSharing) }
+    }
+
+    /// Whether "Check for Updates…" also offers beta releases. Off unless the
+    /// person turned it on.
+    var receiveBetaUpdates: Bool {
+        get { defaults.bool(forKey: Keys.receiveBetaUpdates) }
+        set { defaults.set(newValue, forKey: Keys.receiveBetaUpdates) }
     }
 
     /// Prototype, off, with no switch in the app: `defaults write` the key to try
