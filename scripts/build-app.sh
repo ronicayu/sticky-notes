@@ -23,6 +23,11 @@ mkdir -p "${APP_DIR}/Contents/MacOS"
 mkdir -p "${APP_DIR}/Contents/Resources"
 
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/${EXEC_NAME}"
+# Packages with resources (KeyboardShortcuts) find them through Bundle.module,
+# which looks in Contents/Resources and stops the app when the bundle is absent.
+for bundle in "$(dirname "${BIN_PATH}")"/*.bundle; do
+    [ -d "${bundle}" ] && ditto "${bundle}" "${APP_DIR}/Contents/Resources/$(basename "${bundle}")"
+done
 cp Resources/Info.plist "${APP_DIR}/Contents/Info.plist"
 
 # Substitute the version placeholder in the copied Info.plist. Pass VERSION
@@ -115,6 +120,9 @@ for nested in "${SPARKLE_B}/XPCServices/Installer.xpc" "${SPARKLE_B}/XPCServices
               "${SPARKLE_B}/Autoupdate" "${SPARKLE_B}/Updater.app" \
               "${APP_DIR}/Contents/Frameworks/Sparkle.framework"; do
     sign_nested "${nested}"
+done
+for bundle in "${APP_DIR}"/Contents/Resources/*.bundle; do
+    [ -d "${bundle}" ] && sign "${bundle}"
 done
 sign "${APP_DIR}"
 
