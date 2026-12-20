@@ -62,7 +62,7 @@ cp Resources/MenuBarIcon@2x.png "${APP_DIR}/Contents/Resources/MenuBarIcon@2x.pn
 # Updates: Sparkle only starts when the plist names a feed and its public key.
 if [ -n "${SPARKLE_PUBLIC_KEY:-}" ]; then
     PLIST="${APP_DIR}/Contents/Info.plist"
-    plutil -insert SUFeedURL -string "${SPARKLE_FEED_URL:-https://ronicayu.github.io/sticky-notes/appcast.xml}" "${PLIST}"
+    plutil -insert SUFeedURL -string "${SPARKLE_FEED_URL:-https://ronicayu.github.io/updates/sticky-notes/appcast.xml}" "${PLIST}"
     plutil -insert SUPublicEDKey -string "${SPARKLE_PUBLIC_KEY}" "${PLIST}"
     plutil -insert SURequireSignedFeed -bool true "${PLIST}"
     plutil -insert SUVerifyUpdateBeforeExtraction -bool true "${PLIST}"

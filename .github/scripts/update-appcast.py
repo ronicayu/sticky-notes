@@ -4,7 +4,9 @@
 usage: update-appcast.py FEED VERSION BUILD DMG EDSIGNATURE URL
 VERSION is the plain X.Y.Z release version; BUILD is the app's CFBundleVersion,
 the number Sparkle compares. Creates the feed when it does not exist. Refuses
-to change an item that is already published with different bytes.
+to change an item that is already published with different bytes, and refuses
+a new item whose build number is not above every published one: Sparkle
+offers only a higher build.
 """
 import datetime
 import email.utils
@@ -31,7 +33,7 @@ else:
     root = ET.Element("rss", {"version": "2.0"})
     channel = ET.SubElement(root, "channel")
     ET.SubElement(channel, "title").text = "Sticky Notes Updates"
-    ET.SubElement(channel, "link").text = "https://github.com/ronicayu/sticky-notes/releases"
+    ET.SubElement(channel, "link").text = "https://github.com/ronicayu/ronicayu.github.io/releases"
     ET.SubElement(channel, "description").text = "Signed Sticky Notes updates."
     ET.SubElement(channel, "language").text = "en"
 
@@ -54,6 +56,8 @@ ET.SubElement(item, f"{S}minimumSystemVersion").text = "13.0"
 ET.SubElement(item, "enclosure", {
     "url": url, "length": str(dmg.stat().st_size), "type": "application/x-apple-diskimage",
     f"{S}version": build, f"{S}shortVersionString": version, f"{S}edSignature": signature})
+if prior_date is None and items and int(build) <= max(b for b, _ in items):
+    raise SystemExit(f"Build {build} is not above the newest published build")
 items.append((int(build), item))
 for _, it in sorted(items, key=lambda e: e[0], reverse=True)[:30]:
     channel.append(it)
