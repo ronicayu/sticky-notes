@@ -97,11 +97,12 @@ jobs:
           body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: ${{ steps.version.outputs.HAS_NOTES != 'true' }}
 
-      # The feed lives on the gh-pages branch. Only plain X.Y.Z releases reach
-      # it; the DMG is already signed and notarized. Sparkle verifies the feed
-      # and the DMG against the public key in the app.
+      # The feed lives on the gh-pages branch. A plain X.Y.Z release goes in
+      # without a channel and a pre-release (-beta.N, -rc.N) goes in on the beta
+      # channel, which only users who opted in receive. The DMG is already signed
+      # and notarized. Sparkle verifies the feed and the DMG against the public
+      # key in the app.
       - name: Publish the signed update feed
-        if: ${{ !contains(steps.version.outputs.VERSION, '-') }}
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -124,8 +125,10 @@ jobs:
             git init --quiet -b gh-pages "$pages"
             git -C "$pages" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           fi
+          channel=""
+          case "$VERSION" in *-*) channel="beta" ;; esac
           python3 .github/scripts/update-appcast.py "$pages/appcast.xml" "$VERSION" "$build" "$dmg" "$signature" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/StickyNotes-${VERSION}.dmg"
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/StickyNotes-${VERSION}.dmg" $channel
           printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - "$pages/appcast.xml"
           printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - --verify "$pages/appcast.xml"
           cd "$pages"
