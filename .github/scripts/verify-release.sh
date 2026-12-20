@@ -43,6 +43,13 @@ for target in "$app" "$framework" "$sparkle_b/Autoupdate" "$sparkle_b/Updater.ap
   echo "   ok ${target#"$mount"/}"
 done
 
+echo "-> Package resource bundles"
+# KeyboardShortcuts' Bundle.module stops the app (Settings, shortcut recorders)
+# when its bundle is not in Contents/Resources.
+[[ -f "$app/Contents/Resources/KeyboardShortcuts_KeyboardShortcuts.bundle/Contents/Info.plist" ]] \
+  || fail "KeyboardShortcuts_KeyboardShortcuts.bundle is missing from Contents/Resources"
+echo "   ok KeyboardShortcuts_KeyboardShortcuts.bundle"
+
 echo "-> Signature of the whole bundle"
 codesign --verify --deep --strict --verbose=2 "$app"
 
