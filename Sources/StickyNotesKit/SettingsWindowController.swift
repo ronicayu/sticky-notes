@@ -198,6 +198,8 @@ private final class GeneralPaneView: NSView {
 
     private let launchToggle = NSButton(checkboxWithTitle: "Launch at login",
                                         target: nil, action: nil)
+    private let betaToggle = NSButton(checkboxWithTitle: "Receive Beta Updates",
+                                      target: nil, action: nil)
     private let colorRow = NSStackView()
     private var colorButtons: [NoteColor: NSButton] = [:]
     private let settings: Settings
@@ -216,6 +218,20 @@ private final class GeneralPaneView: NSView {
         launchToggle.target = self
         launchToggle.action = #selector(toggleLaunch)
         launchToggle.translatesAutoresizingMaskIntoConstraints = false
+
+        betaToggle.target = self
+        betaToggle.action = #selector(toggleBeta)
+        betaToggle.translatesAutoresizingMaskIntoConstraints = false
+        let betaNote = NSTextField(wrappingLabelWithString: "Beta versions are tested less; you can turn this off at any time.")
+        betaNote.translatesAutoresizingMaskIntoConstraints = false
+        betaNote.font = NSFont.systemFont(ofSize: 11)
+        betaNote.textColor = .secondaryLabelColor
+        let betaBlock = NSStackView(views: [betaToggle, betaNote])
+        betaBlock.orientation = .vertical
+        betaBlock.alignment = .leading
+        betaBlock.spacing = 2
+        betaBlock.translatesAutoresizingMaskIntoConstraints = false
+        betaNote.leadingAnchor.constraint(equalTo: betaBlock.leadingAnchor, constant: 18).isActive = true
 
         let colorLabel = SectionLabel(text: "Default note color")
         colorRow.translatesAutoresizingMaskIntoConstraints = false
@@ -247,14 +263,14 @@ private final class GeneralPaneView: NSView {
         let hideRow    = recorderRow(title: "Hide all notes", name: .hideAll)
 
         let stack = NSStackView(views: [
-            launchToggle,
+            launchToggle, betaBlock,
             colorLabel, colorRow,
             shortcutsLabel, newNoteRow, clipRow, findRow, panelRow, hideRow
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.setCustomSpacing(20, after: launchToggle)
+        stack.setCustomSpacing(20, after: betaBlock)
         stack.setCustomSpacing(6, after: colorLabel)
         stack.setCustomSpacing(20, after: colorRow)
         stack.setCustomSpacing(6, after: shortcutsLabel)
@@ -323,11 +339,17 @@ private final class GeneralPaneView: NSView {
             ? nil
             : "Available only when launched from the bundled .app"
 
+        betaToggle.state = settings.receiveBetaUpdates ? .on : .off
+
         let current = settings.defaultNoteColor
         for (color, button) in colorButtons {
             button.image = Self.swatchImage(for: color, size: 22, selected: color == current)
             button.setAccessibilityValue(color == current ? 1 : 0)
         }
+    }
+
+    @objc private func toggleBeta() {
+        settings.receiveBetaUpdates = betaToggle.state == .on
     }
 
     @objc private func toggleLaunch() {

@@ -44,7 +44,7 @@ import AppKit
         desk = DeskController(store: store, settings: settings, clock: clock, undo: undo, recovery: recovery)
         capture = CaptureCoordinator(desk: desk, store: store)
         storage = StorageCoordinator(store: store, settings: settings, desk: desk, undo: undo)
-        updates = UpdateService()
+        updates = UpdateService(settings: settings)
         menuBar = MenuBarController(
             store: store, settings: settings, desk: desk, capture: capture, storage: storage, undo: undo,
             updates: updates
