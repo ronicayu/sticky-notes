@@ -29,6 +29,9 @@ if python3 "$script" "$feed" 1.1.0 abc "$work/a.dmg" sigA "$url" 2>/dev/null; th
 fi
 
 python3 "$script" "$feed" 1.1.0 25 "$work/b.dmg" sigB "$url"
+if python3 "$script" "$feed" 1.2.0 20 "$work/b.dmg" sigC "$url" 2>/dev/null; then
+  echo "A lower build number entered the feed" >&2; exit 1
+fi
 
 python3 - "$feed" <<'PY'
 import sys
