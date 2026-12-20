@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,6 +60,10 @@ jobs:
         run: |
           test -d build/StickyNotes.app/Contents/Frameworks/Sparkle.framework
           codesign --verify --deep --strict build/StickyNotes.app
+
+      # Bundle.module lookup differs between toolchains; run it in the app.
+      - name: The packaged app loads its package resources
+        run: build/StickyNotes.app/Contents/MacOS/StickyNotes --check-resources
 
       - name: Test the update feed script
         run: .github/scripts/test-update-appcast.sh

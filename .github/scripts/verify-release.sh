@@ -50,7 +50,8 @@ ks="$app/Contents/Resources/KeyboardShortcuts_KeyboardShortcuts.bundle"
 [[ -d "$ks" ]] || fail "KeyboardShortcuts_KeyboardShortcuts.bundle is missing from Contents/Resources"
 find "$ks" -type d -name en.lproj | grep -q . || fail "KeyboardShortcuts_KeyboardShortcuts.bundle has no en.lproj"
 find "$ks" -maxdepth 1 | sed "s#^$app/##"
-echo "   ok KeyboardShortcuts_KeyboardShortcuts.bundle"
+# The lookup code differs between toolchains, so run it in the shipped app.
+"$app/Contents/MacOS/StickyNotes" --check-resources || fail "the app cannot load its package resources"
 
 echo "-> Signature of the whole bundle"
 codesign --verify --deep --strict --verbose=2 "$app"
