@@ -20,13 +20,14 @@ appears only in a build that carries an update feed and its public key.
    description. A tag with a `-` (`-beta.N`, `-rc.N`) makes a pre-release.
 5. `.github/scripts/publish-update-site.sh` publishes the same DMG on the
    update site, the public repository `ronicayu/ronicayu.github.io`, as the
-   release `sticky-notes-vX.Y.Z`. A plain `X.Y.Z` release is also added to
+   release `sticky-notes-vX.Y.Z`, and adds it to
    `updates/sticky-notes/appcast.xml` there, which Pages serves at
    `https://ronicayu.github.io/updates/sticky-notes/appcast.xml`. `sign_update`
    signs the DMG and then the feed with the Sparkle private key. The app has the
    matching public key, requires a signed feed and verifies the DMG before it
-   unpacks it. Pre-releases never enter the feed, and a build number that is not
-   above every published one is refused.
+   unpacks it. A plain `X.Y.Z` item has no channel. A pre-release item carries
+   `<sparkle:channel>beta</sparkle:channel>` (see Beta updates). A build number
+   that is not above every published one on the same channel is refused.
 
 Without `SPARKLE_PUBLIC_KEY` the build has no update feed and no **Check for
 Updates…** entry. Without `SITE_REPO_TOKEN` or `SPARKLE_PRIVATE_KEY` the release
@@ -51,6 +52,24 @@ special version stamping. The feed lists each release with
 `sparkle:version` = build number and `sparkle:shortVersionString` = `X.Y.Z`.
 The release workflow fetches the full history and refuses a tag that is not on
 `main`, so a shallow clone or a side branch cannot produce a lower number.
+
+## Beta updates
+
+**Receive Beta Updates** in Settings → General is off by default. It decides which
+feed items **Check for Updates…** may offer:
+
+- Off: only items without a channel, which are the plain releases.
+- On: plain releases and items in the `beta` channel.
+
+The app answers Sparkle's `allowedChannels(for:)` from the setting at every
+check, so a change applies to the next check. `update-appcast.py` takes an
+optional seventh argument, the channel; `publish-update-site.sh` passes `beta` for every tag
+with a `-` and none for a plain tag.
+
+Sparkle offers the item with the highest build number that the user's channels
+allow, and only when it is higher than the running build. A user who turns
+beta off therefore stays on the beta they have until a plain release with a
+higher build number is out, which Sparkle then offers. The app never downgrades.
 
 ## Updates without administrator rights
 

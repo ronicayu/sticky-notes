@@ -29,6 +29,7 @@ final class Settings {
         static let dailyTemplatePath = "dailyTemplatePath"
         static let hiddenLabels = "hiddenLabels"
         static let bodyFontSize = "bodyFontSize"
+        static let receiveBetaUpdates = "receiveBetaUpdates"
     }
 
     var useICloud: Bool {
@@ -110,6 +111,13 @@ final class Settings {
 
     static func clampFontSize(_ size: CGFloat) -> CGFloat {
         min(max(size, minBodyFontSize), maxBodyFontSize)
+    }
+
+    /// Whether "Check for Updates…" also offers beta releases. Off unless the
+    /// person turned it on.
+    var receiveBetaUpdates: Bool {
+        get { defaults.bool(forKey: Keys.receiveBetaUpdates) }
+        set { defaults.set(newValue, forKey: Keys.receiveBetaUpdates) }
     }
 
     /// Color applied to a newly-created note. Defaults to yellow.
