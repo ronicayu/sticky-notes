@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish a notarized DMG on the update site: a release in the site repository
-# and, for a plain X.Y.Z version, a signed item in the Sparkle feed it serves.
+# and a signed item in the Sparkle feed it serves (on the beta channel for a
+# pre-release).
 #
 # usage: publish-update-site.sh VERSION BUILD DMG NOTES_FILE
 # env:   SITE_REPO_TOKEN     token with Contents read/write on the site repo
@@ -44,10 +45,10 @@ else
     --notes-file "$body" "${flags[@]}"
 fi
 
-if [[ "$version" == *-* ]]; then
-  echo "Pre-release ${version}: the feed is unchanged"
-  exit 0
-fi
+# A pre-release enters the feed on the beta channel, which only copies with
+# Receive Beta Updates turned on are offered.
+channel=()
+[[ "$version" == *-* ]] && channel=(beta)
 
 sdk=$("$here/prepare-sparkle.sh" "$work/sparkle-sdk")
 sign() { printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - "$@"; }
@@ -66,7 +67,7 @@ for attempt in 1 2 3 4 5; do
   git -C "$site" reset --quiet --hard FETCH_HEAD
   mkdir -p "$(dirname "$feed")"
   [ -f "$feed" ] && sign --verify "$feed"
-  python3 "$here/update-appcast.py" "$feed" "$version" "$build" "$dmg" "$signature" "$url"
+  python3 "$here/update-appcast.py" "$feed" "$version" "$build" "$dmg" "$signature" "$url" ${channel[@]+"${channel[@]}"}
   sign "$feed"
   sign --verify "$feed"
   git -C "$site" add "$feed_path"
