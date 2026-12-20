@@ -18,12 +18,13 @@ appears only in a build that carries an update feed and its public key.
    be in `Info.plist`.
 4. The DMG goes to the GitHub release. The tag message is the release
    description. A tag with a `-` (`-beta.N`, `-rc.N`) makes a pre-release.
-5. A plain `X.Y.Z` release is also added to `appcast.xml` on the `gh-pages`
+5. Every release is also added to `appcast.xml` on the `gh-pages`
    branch, which Pages serves at
    `https://ronicayu.github.io/sticky-notes/appcast.xml`. `sign_update` signs the
    DMG and then the feed with the Sparkle private key. The app has the matching
    public key, requires a signed feed and verifies the DMG before it unpacks it.
-   Pre-releases never enter the feed.
+   A plain `X.Y.Z` item has no channel. A pre-release item carries
+   `<sparkle:channel>beta</sparkle:channel>` (see Beta updates).
 
 Without `SPARKLE_PUBLIC_KEY` the build has no update feed and no **Check for
 Updates…** entry. Without `SPARKLE_PRIVATE_KEY` the feed step is skipped with a
@@ -43,6 +44,24 @@ special version stamping. The feed lists each release with
 `sparkle:version` = build number and `sparkle:shortVersionString` = `X.Y.Z`.
 The release workflow fetches the full history and refuses a tag that is not on
 `main`, so a shallow clone or a side branch cannot produce a lower number.
+
+## Beta updates
+
+**Receive Beta Updates** in Settings → General is off by default. It decides which
+feed items **Check for Updates…** may offer:
+
+- Off: only items without a channel, which are the plain releases.
+- On: plain releases and items in the `beta` channel.
+
+The app answers Sparkle's `allowedChannels(for:)` from the setting at every
+check, so a change applies to the next check. `update-appcast.py` takes an
+optional seventh argument, the channel; the workflow passes `beta` for every tag
+with a `-` and none for a plain tag.
+
+Sparkle offers the item with the highest build number that the user's channels
+allow, and only when it is higher than the running build. A user who turns
+beta off therefore stays on the beta they have until a plain release with a
+higher build number is out, which Sparkle then offers. The app never downgrades.
 
 ## Updates without administrator rights
 
