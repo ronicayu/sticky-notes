@@ -98,7 +98,8 @@ jobs:
           generate_release_notes: ${{ steps.version.outputs.HAS_NOTES != 'true' }}
 
       # The update site (ronicayu/ronicayu.github.io) gets a release with the
-      # same DMG, and plain X.Y.Z releases also enter its signed Sparkle feed.
+      # same DMG, which also enters its signed Sparkle feed (pre-releases on the
+      # beta channel).
       # Without SITE_REPO_TOKEN this step fails: a release that no installed
       # copy can find is not a release.
       - name: Publish on the update site
