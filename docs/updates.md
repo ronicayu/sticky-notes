@@ -18,16 +18,24 @@ appears only in a build that carries an update feed and its public key.
    be in `Info.plist`.
 4. The DMG goes to the GitHub release. The tag message is the release
    description. A tag with a `-` (`-beta.N`, `-rc.N`) makes a pre-release.
-5. A plain `X.Y.Z` release is also added to `appcast.xml` on the `gh-pages`
-   branch, which Pages serves at
-   `https://ronicayu.github.io/sticky-notes/appcast.xml`. `sign_update` signs the
-   DMG and then the feed with the Sparkle private key. The app has the matching
-   public key, requires a signed feed and verifies the DMG before it unpacks it.
-   Pre-releases never enter the feed.
+5. `.github/scripts/publish-update-site.sh` publishes the same DMG on the
+   update site, the public repository `ronicayu/ronicayu.github.io`, as the
+   release `sticky-notes-vX.Y.Z`. A plain `X.Y.Z` release is also added to
+   `updates/sticky-notes/appcast.xml` there, which Pages serves at
+   `https://ronicayu.github.io/updates/sticky-notes/appcast.xml`. `sign_update`
+   signs the DMG and then the feed with the Sparkle private key. The app has the
+   matching public key, requires a signed feed and verifies the DMG before it
+   unpacks it. Pre-releases never enter the feed, and a build number that is not
+   above every published one is refused.
 
 Without `SPARKLE_PUBLIC_KEY` the build has no update feed and no **Check for
-Updates…** entry. Without `SPARKLE_PRIVATE_KEY` the feed step is skipped with a
-warning.
+Updates…** entry. Without `SITE_REPO_TOKEN` or `SPARKLE_PRIVATE_KEY` the release
+fails at the update-site step.
+
+Versions up to 0.12.0 read the old feed at
+`https://ronicayu.github.io/sticky-notes/appcast.xml` (the `gh-pages` branch of
+this repository). The bridge release 0.12.1, built from the `release/0.12`
+branch, was published in both feeds and moves those copies to the new one.
 
 `build-app.sh` signs inside out, without `--deep`: Sparkle's `Installer.xpc` and
 `Downloader.xpc`, `Autoupdate`, `Updater.app` and `Sparkle.framework` (all with
@@ -81,15 +89,15 @@ volume.
 Repository secrets: `APPLE_CERTIFICATE` (base64 of the Developer ID Application
 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`
 (`Developer ID Application: Name (TEAMID)`), `APPLE_TEAM_ID`, `APPLE_ID` and
-`APPLE_PASSWORD` (an app-specific password for notarization). Updates need one
-more secret, `SPARKLE_PRIVATE_KEY`.
+`APPLE_PASSWORD` (an app-specific password for notarization). Updates need two
+more secrets: `SPARKLE_PRIVATE_KEY`, and `SITE_REPO_TOKEN`, a fine-grained token
+with Contents read/write on `ronicayu/ronicayu.github.io` only.
 
 Repository variable: `SPARKLE_PUBLIC_KEY`, the base64 public key that matches
 the private key. Make the pair with `generate_keys --account sticky-notes-updates`
 from the Sparkle release; `generate_keys -x` exports the private key.
 
-Turn on Pages for the `gh-pages` branch, root folder (Settings → Pages), after
-the first release has created the branch.
+The update site serves Pages from its `main` branch, root folder.
 
 ## Local build
 

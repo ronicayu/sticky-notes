@@ -97,40 +97,16 @@ jobs:
           body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: ${{ steps.version.outputs.HAS_NOTES != 'true' }}
 
-      # The feed lives on the gh-pages branch. Only plain X.Y.Z releases reach
-      # it; the DMG is already signed and notarized. Sparkle verifies the feed
-      # and the DMG against the public key in the app.
-      - name: Publish the signed update feed
-        if: ${{ !contains(steps.version.outputs.VERSION, '-') }}
+      # The update site (ronicayu/ronicayu.github.io) gets a release with the
+      # same DMG, and plain X.Y.Z releases also enter its signed Sparkle feed.
+      # Without SITE_REPO_TOKEN this step fails: a release that no installed
+      # copy can find is not a release.
+      - name: Publish on the update site
         env:
+          SITE_REPO_TOKEN: ${{ secrets.SITE_REPO_TOKEN }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          set -euo pipefail
-          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
-            echo "::warning::No SPARKLE_PRIVATE_KEY; the update feed was not updated"
-            exit 0
-          fi
-          dmg="build/StickyNotes-${VERSION}.dmg"
           build="$(plutil -extract CFBundleVersion raw build/StickyNotes.app/Contents/Info.plist)"
-          sdk="$(.github/scripts/prepare-sparkle.sh)"
-          signature="$(printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - -p "$dmg")"
-          pages="$RUNNER_TEMP/pages"
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
-            git clone --quiet --branch gh-pages --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$pages"
-            [ -f "$pages/appcast.xml" ] && printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - --verify "$pages/appcast.xml"
-          else
-            git init --quiet -b gh-pages "$pages"
-            git -C "$pages" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          fi
-          python3 .github/scripts/update-appcast.py "$pages/appcast.xml" "$VERSION" "$build" "$dmg" "$signature" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/StickyNotes-${VERSION}.dmg"
-          printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - "$pages/appcast.xml"
-          printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sdk/bin/sign_update" --ed-key-file - --verify "$pages/appcast.xml"
-          cd "$pages"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add appcast.xml
-          git commit --quiet -m "Publish signed update feed for v${VERSION}"
-          git push origin gh-pages
+          bash .github/scripts/publish-update-site.sh "$VERSION" "$build" \
+            "build/StickyNotes-${VERSION}.dmg" "$RUNNER_TEMP/release-notes.md"
