@@ -17,19 +17,21 @@ import Sparkle
 final class UpdateService: NSObject, ObservableObject {
     @Published private(set) var canCheckForUpdates = false
 
+    private let settings: Settings
     private var updater: SPUUpdater?
     private var standardDriver: SPUStandardUserDriver?
     private var driver: SelfInstallUserDriver?
     private var session: SelfUpdateSession?
     private var observations: [AnyCancellable] = []
 
-    init(bundle: Bundle = .main) {
+    init(bundle: Bundle = .main, settings: Settings) {
+        self.settings = settings
         super.init()
         guard Self.isConfigured(infoDictionary: bundle.infoDictionary) else { return }
 
         let standard = SPUStandardUserDriver(hostBundle: bundle, delegate: nil)
         let driver = SelfInstallUserDriver(standard: standard, bundle: bundle)
-        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: nil)
+        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: self)
         driver.owner = self
         do { try updater.start() } catch {
             NSLog("Sparkle could not start: %@", String(describing: error))
@@ -65,6 +67,12 @@ final class UpdateService: NSObject, ObservableObject {
     /// a staged self-install stays reachable so the restart can be offered again.
     var canStartCheck: Bool { session != nil || canCheckForUpdates }
 
+    /// The feed channels Sparkle may offer. Plain releases have no channel and
+    /// are always offered; beta items carry the `beta` channel.
+    nonisolated static func allowedChannels(receiveBetaUpdates: Bool) -> Set<String> {
+        receiveBetaUpdates ? ["beta"] : []
+    }
+
     nonisolated static func isConfigured(infoDictionary: [String: Any]?) -> Bool {
         guard let info = infoDictionary,
               let feed = info["SUFeedURL"] as? String,
@@ -92,6 +100,12 @@ final class UpdateService: NSObject, ObservableObject {
         do { try session.install() } catch {
             NSLog("The staged update could not be installed at quit: %@", String(describing: error))
         }
+    }
+}
+
+extension UpdateService: SPUUpdaterDelegate {
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        Self.allowedChannels(receiveBetaUpdates: settings.receiveBetaUpdates)
     }
 }
 

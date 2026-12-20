@@ -1,3 +1,4 @@
+import Sparkle
 import XCTest
 @testable import StickyNotesKit
 
@@ -38,9 +39,50 @@ final class UpdateServiceTests: XCTestCase {
 
     @MainActor
     func test_aBundleWithoutAFeed_offersNoUpdateCheck() {
-        let service = UpdateService(bundle: Bundle(for: UpdateServiceTests.self))
+        let isolated = IsolatedSettings()
+        defer { isolated.tearDown() }
+        let service = UpdateService(bundle: Bundle(for: UpdateServiceTests.self), settings: isolated.settings)
 
         XCTAssertFalse(service.isAvailable)
         XCTAssertFalse(service.canCheckForUpdates)
+    }
+
+    func test_betaUpdates_areOffByDefault() {
+        let isolated = IsolatedSettings()
+        defer { isolated.tearDown() }
+        XCTAssertFalse(isolated.settings.receiveBetaUpdates)
+    }
+
+    func test_betaUpdates_persistInTheSettingsStore() {
+        let isolated = IsolatedSettings()
+        defer { isolated.tearDown() }
+        isolated.settings.receiveBetaUpdates = true
+        let reopened = Settings(defaults: isolated.settings.defaults, localRootURL: isolated.localRoot,
+                                iCloudRootURL: isolated.iCloudRoot)
+        XCTAssertTrue(reopened.receiveBetaUpdates)
+        reopened.receiveBetaUpdates = false
+        XCTAssertFalse(isolated.settings.receiveBetaUpdates)
+    }
+
+    func test_allowedChannels_followTheSetting() {
+        XCTAssertEqual(UpdateService.allowedChannels(receiveBetaUpdates: true), ["beta"])
+        XCTAssertEqual(UpdateService.allowedChannels(receiveBetaUpdates: false), [])
+    }
+
+    @MainActor
+    func test_theUpdaterDelegate_readsTheSettingAtEachCheck() {
+        let isolated = IsolatedSettings()
+        defer { isolated.tearDown() }
+        let bundle = Bundle(for: UpdateServiceTests.self)
+        let service = UpdateService(bundle: bundle, settings: isolated.settings)
+        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle,
+                                 userDriver: SPUStandardUserDriver(hostBundle: bundle, delegate: nil),
+                                 delegate: nil)
+
+        XCTAssertEqual(service.allowedChannels(for: updater), [])
+        isolated.settings.receiveBetaUpdates = true
+        XCTAssertEqual(service.allowedChannels(for: updater), ["beta"])
+        isolated.settings.receiveBetaUpdates = false
+        XCTAssertEqual(service.allowedChannels(for: updater), [])
     }
 }
