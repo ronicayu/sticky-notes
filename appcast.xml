@@ -7,6 +7,12 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Signed Sticky Notes updates.</description>
     <language>en</language>
     <item>
+      <title>Sticky Notes 0.12.5</title>
+      <pubDate>Sun, 20 Dec 2026 07:47:01 +0000</pubDate>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/ronicayu/sticky-notes/releases/download/v0.12.5/StickyNotes-0.12.5.dmg" length="2871307" type="application/x-apple-diskimage" sparkle:version="188" sparkle:shortVersionString="0.12.5" sparkle:edSignature="4cz1JeDayarCC0Ljaviu1rKSYXu4raGekglH7g3XXd8q0draAnA8nIqIFnBwcAqg+dTLnE9zlNw1yZR7u+9rDg=="></enclosure>
+    </item>
+    <item>
       <title>Sticky Notes 0.12.4</title>
       <pubDate>Sun, 20 Dec 2026 07:25:46 +0000</pubDate>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
@@ -38,6 +44,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: XIxefbZT/vSyt2V6GhbuPpHM8YyiGls+G1H3NeniKHrbqnKnoiPORVw7pvFuMQBysvxFliAtzLtC2kxjnnyxDg==
-length: 3315
+edSignature: CbBUQE57ChLvieoyyTW9l5m8TDZ5f2UxItgV7DRS5210HmcWxUCoAbwRvYqjgZML5Nn6IDu1M7txF+GKHgfjBA==
+length: 3857
 -->
