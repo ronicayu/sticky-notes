@@ -46,7 +46,7 @@ Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/si
 
 Download the latest `.dmg` from the [Releases](../../releases) page, open it, and drag Sticky Notes into `Applications`.
 
-The app is signed and notarized, so it opens without a Gatekeeper warning, and it updates itself: choose **Check for Updates…** in the menu bar menu. See [docs/updates.md](docs/updates.md) for how releases and updates work.
+The app is signed and notarized, so it opens without a Gatekeeper warning, and it updates itself: choose **Check for Updates…** in the menu bar menu. To try beta versions too, turn on **Receive Beta Updates** in Settings → General; it is off by default, and you can turn it off at any time. See [docs/updates.md](docs/updates.md) for how releases and updates work.
 
 The first time you trigger a global hotkey, macOS may ask you to grant Accessibility permission. Without it the hotkeys silently do nothing — Sticky Notes shows a warning in its menu until it's granted, and clicking that warning opens the right System Settings pane.
 
