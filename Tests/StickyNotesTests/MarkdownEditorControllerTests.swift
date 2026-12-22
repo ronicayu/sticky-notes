@@ -399,7 +399,9 @@ import XCTest
 
     private func isCollapsed(_ editor: MarkdownEditorController, at index: Int) -> Bool {
         editor.layoutManager.ensureGlyphs(forCharacterRange: NSRange(location: 0, length: editor.textStorage.length))
-        return editor.layoutManager.propertyForGlyph(at: editor.layoutManager.glyphIndexForCharacter(at: index)) == .null
+        // A marker that opens its line is a control character with no width, any other a null glyph.
+        let property = editor.layoutManager.propertyForGlyph(at: editor.layoutManager.glyphIndexForCharacter(at: index))
+        return property == .null || property == .controlCharacter
     }
 
     func testMarkersCollapseWhenTheCaretIsElsewhereAndReturnWhenItIsInside() {

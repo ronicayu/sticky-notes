@@ -205,10 +205,24 @@ final class SlashReplacement: NSObject {
 
     /// Follow the window's focus. When a click gives it focus the markers wait for the click to
     /// end, or the text would move under the pointer before the caret is placed.
-    func setShowsMarkersAtCaret(_ shows: Bool, mouseIsDown: Bool = NSEvent.pressedMouseButtons != 0) {
+    func setShowsMarkersAtCaret(_ shows: Bool, mouseIsDown: Bool? = nil) {
         guard shows != showsMarkersAtCaret else { return }
         showsMarkersAtCaret = shows
-        if !(shows && mouseIsDown) { refreshMarkerVisibility() }
+        guard shows, mouseIsDown ?? Self.isHandlingClick else { return refreshMarkerVisibility() }
+        // A click outside the text places no caret and so refreshes nothing by itself.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.textView.isSelectingWithMouse else { return }
+            self.refreshMarkerVisibility()
+        }
+    }
+
+    /// The button can be up again by the time the click is handled, so the event counts too.
+    private static var isHandlingClick: Bool {
+        if NSEvent.pressedMouseButtons != 0 { return true }
+        switch NSApp?.currentEvent?.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: return true
+        default: return false
+        }
     }
 
     /// `restyled` is the text whose attributes were just rewritten, which lost
@@ -402,6 +416,10 @@ final class SlashReplacement: NSObject {
         guard textView === self.textView, !MarkdownStyler.showsSource, textStorage.length > 0,
               !textView.hasMarkedText() else { return target }
         if target.length == 0 {
+            // A click left of a line whose marker is hidden means the start of the words that show.
+            if self.textView.isSelectingWithMouse, let end = endOfHiddenMarker(openingLineAt: target.location) {
+                return NSRange(location: end, length: 0)
+            }
             guard let run = atomicRun(containing: target.location), run.location < target.location else { return target }
             return NSRange(location: target.location > oldSelectedCharRange.location ? NSMaxRange(run) : run.location, length: 0)
         }
@@ -412,6 +430,17 @@ final class SlashReplacement: NSObject {
         if let run = atomicRun(containing: start), run.location < start { start = run.location }
         if let run = atomicRun(containing: end), run.location < end { end = NSMaxRange(run) }
         return NSRange(location: start, length: end - start)
+    }
+
+    private func endOfHiddenMarker(openingLineAt location: Int) -> Int? {
+        guard location < textStorage.length,
+              textStorage.attribute(.mdHidden, at: location, effectiveRange: nil) != nil,
+              (textStorage.string as NSString).lineRange(for: NSRange(location: location, length: 0)).location == location
+        else { return nil }
+        var run = NSRange()
+        textStorage.attribute(
+            .mdHidden, at: location, longestEffectiveRange: &run, in: NSRange(location: 0, length: textStorage.length))
+        return NSMaxRange(run)
     }
 
     /// The hidden indent, marker or checkbox that `location` is in or at the end of, if any.

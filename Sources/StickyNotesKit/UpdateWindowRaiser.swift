@@ -1,19 +1,28 @@
 import AppKit
 import Sparkle
 
-/// Keeps Sparkle's windows above the floating notes. Sparkle opens them at the
-/// normal level, so a note in the middle of the screen would cover the question
-/// it asks, its buttons included.
+/// Keeps Sparkle's windows from opening under the floating notes. Sparkle opens
+/// them at the normal level, so a note in the middle of the screen would cover
+/// the question it asks, its buttons included.
 ///
-/// Unlike `AppWindowPlacement`, the level does not depend on whether this app is
-/// active: a scheduled check opens its window while the person is in another app,
-/// and the notes float over it there too.
+/// They follow the same rule as the app's own windows (`AppWindowPlacement`):
+/// above the notes while this app is in use, and not over other apps, where
+/// Sparkle means a scheduled update to wait quietly. The one-time question about
+/// automatic checks is the exception: it comes up at launch, when this app may
+/// not be active and the notes are, so it is always raised.
 @MainActor
 final class UpdateWindowRaiser: NSObject {
     private let isUpdateWindow: @MainActor (NSWindow) -> Bool
+    private let isAppActive: @MainActor () -> Bool
+    private let adopted = NSMapTable<NSWindow, AppWindowPlacement>.weakToStrongObjects()
+    private let alwaysRaised = NSHashTable<NSWindow>.weakObjects()
 
-    init(isUpdateWindow: @escaping @MainActor (NSWindow) -> Bool = UpdateWindowRaiser.belongsToSparkle) {
+    init(
+        isUpdateWindow: @escaping @MainActor (NSWindow) -> Bool = UpdateWindowRaiser.belongsToSparkle,
+        isAppActive: @escaping @MainActor () -> Bool = { NSApp.isActive }
+    ) {
         self.isUpdateWindow = isUpdateWindow
+        self.isAppActive = isAppActive
         super.init()
         // Sparkle can hold a window back and show it later, so every window that
         // comes on screen is looked at, not only the ones the driver asks for.
@@ -28,21 +37,30 @@ final class UpdateWindowRaiser: NSObject {
 
     static func belongsToSparkle(_ window: NSWindow) -> Bool {
         guard let controller = window.windowController else { return false }
-        return Bundle(for: type(of: controller)) == Bundle(for: SPUUpdater.self)
+        let bundle = Bundle(for: type(of: controller))
+        return bundle != Bundle.main && bundle == Bundle(for: SPUUpdater.self)
     }
 
-    func raiseOpenWindows() {
-        NSApp.windows.forEach(raise)
+    func adoptOpenWindows(alwaysRaised: Bool = false) {
+        for window in NSApp.windows { adopt(window, alwaysRaised: alwaysRaised) }
     }
 
     @objc private func windowAppeared(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        raise(window)
+        adopt(window, alwaysRaised: false)
     }
 
-    private func raise(_ window: NSWindow) {
-        guard isUpdateWindow(window), window.level.rawValue < AppWindowPlacement.raisedLevel.rawValue else { return }
-        window.level = AppWindowPlacement.raisedLevel
-        window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
+    func adopt(_ window: NSWindow, alwaysRaised raised: Bool) {
+        guard adopted.object(forKey: window) == nil, !alwaysRaised.contains(window), isUpdateWindow(window) else { return }
+        if raised {
+            alwaysRaised.add(window)
+            window.level = AppWindowPlacement.raisedLevel
+            window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
+        } else {
+            let isAppActive = isAppActive
+            adopted.setObject(
+                AppWindowPlacement(window: window, isAppActive: { MainActor.assumeIsolated { isAppActive() } }),
+                forKey: window)
+        }
     }
 }

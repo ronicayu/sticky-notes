@@ -64,6 +64,15 @@ import XCTest
         XCTAssertFalse(isHidden(0, in: controller))
     }
 
+    func testAClickLeftOfAHeadingPutsTheCaretBeforeItsWords() {
+        let controller = open("a\n## Plan")
+        controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        controller.textView.beginMouseSelection()
+        controller.textView.setSelectedRange(NSRange(location: 2, length: 0))
+        controller.textView.endMouseSelection()
+        XCTAssertEqual(controller.textView.selectedRange().location, 5)
+    }
+
     // MARK: - Footer and edges
 
     /// Where the view's content starts, in the window: a text field's frame begins 2 pt before it.
@@ -95,20 +104,65 @@ import XCTest
 
     // MARK: - Update windows
 
-    func testAnUpdateWindowIsRaisedAboveTheNotesWhenItAppears() {
-        func makeWindow() -> NSWindow {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-                                  styleMask: [.titled], backing: .buffered, defer: true)
-            window.isReleasedWhenClosed = false
-            return window
-        }
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    func testAnUpdateWindowIsAboveTheNotesWhileTheAppIsActiveAndNotOverOtherApps() {
         let update = makeWindow(), other = makeWindow()
-        let raiser = UpdateWindowRaiser(isUpdateWindow: { $0 === update })
+        var active = false
+        let raiser = UpdateWindowRaiser(isUpdateWindow: { $0 === update }, isAppActive: { active })
         for window in [update, other] {
             NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
+        XCTAssertEqual(update.level, .normal)
+        active = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         XCTAssertGreaterThan(update.level.rawValue, NSWindow.Level.floating.rawValue)
         XCTAssertEqual(other.level, .normal)
         withExtendedLifetime(raiser) {}
+    }
+
+    func testTheQuestionAtLaunchIsAboveTheNotesEvenWhenTheAppIsNotActive() {
+        let question = makeWindow()
+        let raiser = UpdateWindowRaiser(isUpdateWindow: { $0 === question }, isAppActive: { false })
+        raiser.adopt(question, alwaysRaised: true)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: question)
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertGreaterThan(question.level.rawValue, NSWindow.Level.floating.rawValue)
+    }
+
+    func testTheAppsOwnWindowsAreNotTakenForUpdateWindows() throws {
+        let controller = open("text")
+        XCTAssertFalse(UpdateWindowRaiser.belongsToSparkle(try XCTUnwrap(controller.window)))
+    }
+
+    // MARK: - Showing markers moves nothing below them
+
+    func testShowingAMarkerThatOpensALineMovesNoLine() {
+        for (text, caret) in [("a\n\n## Plan\nx", 6), ("a\n\n> q\nx", 5), ("a\n**b** c\nx", 5), ("a\n`b` c\nx", 4), ("## Plan\nx", 4)] {
+            let editor = MarkdownEditorController(text: text, store: store, clock: ManualClock(), options: .note)
+            editor.textView.setFrameSize(NSSize(width: 300, height: 300))
+            editor.textView.setSelectedRange(NSRange(location: caret, length: 0))
+            func lastBaseline() -> CGFloat {
+                editor.layoutManager.ensureLayout(for: editor.layoutManager.textContainers[0])
+                return editor.layoutManager.baseline(atCharacter: (text as NSString).length - 1)
+            }
+            editor.setShowsMarkersAtCaret(true, mouseIsDown: false)
+            let shown = lastBaseline()
+            editor.setShowsMarkersAtCaret(false)
+            XCTAssertEqual(lastBaseline(), shown, accuracy: 0.01, text)
+        }
+    }
+
+    func testAHiddenMarkerIsLaidOutOnItsOwnLine() {
+        let editor = MarkdownEditorController(text: "a\n\n> q", store: store, clock: ManualClock(), options: .note)
+        editor.textView.setFrameSize(NSSize(width: 300, height: 300))
+        editor.setShowsMarkersAtCaret(false)
+        editor.layoutManager.ensureLayout(for: editor.layoutManager.textContainers[0])
+        XCTAssertEqual(editor.layoutManager.baseline(atCharacter: 3), editor.layoutManager.baseline(atCharacter: 5))
     }
 }

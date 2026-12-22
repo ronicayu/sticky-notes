@@ -48,6 +48,23 @@ final class RichPasteTests: XCTestCase {
         XCTAssertEqual(converted("<ul><li><p></p></li><li><p>two</p></li></ul>"), "- two")
     }
 
+    func testNewlinesBetweenTagsAreNotText() {
+        XCTAssertEqual(converted("<ul>\n  <li>one</li>\n  <li><p>two</p>\n    <ul>\n<li>inner</li>\n</ul>\n</li>\n</ul>\n"), "- one\n- two\n\t- inner")
+        XCTAssertEqual(converted("<p><b>a</b>\nb   c&nbsp;d</p>"), "**a** b c d")
+    }
+
+    func testAnItemHoldingAHeadingACodeBlockOrAnEmptyLineLeavesNoLoneMarker() {
+        XCTAssertEqual(converted("<ul><li><h3>one</h3></li><li>two</li></ul>"), "- one\n- two")
+        XCTAssertEqual(converted("<ul><li><pre>code</pre></li></ul>"), "```\ncode\n```")
+        XCTAssertEqual(converted("<ul><li><p><br></p></li><li>two</li></ul>"), "- two")
+        XCTAssertEqual(converted("<h2>1. Intro</h2>"), "## 1. Intro")
+    }
+
+    func testOnlyRealCheckboxesMakeATask() {
+        XCTAssertEqual(converted("<ul><li data-role=\"checkbox\">one</li></ul>"), "- one")
+        XCTAssertEqual(converted("<ul><li><input data-type=\"x\" type=\"checkbox\" checked> one</li></ul>"), "- [x] one")
+    }
+
     func testAListAsGoogleDocsWritesIt() {
         let item = { (text: String) in
             "<li dir=\"ltr\" aria-level=\"1\"><p dir=\"ltr\" role=\"presentation\"><span style=\"font-weight:400\">\(text)</span></p></li>"

@@ -386,12 +386,12 @@ fileprivate final class SelfInstallUserDriver: NSObject, SPUUserDriver {
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         standard.show(request, reply: reply)
-        raiser.raiseOpenWindows()
+        raiser.adoptOpenWindows(alwaysRaised: true)
     }
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
         standard.showUserInitiatedUpdateCheck(cancellation: cancellation)
-        raiser.raiseOpenWindows()
+        raiser.adoptOpenWindows()
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
@@ -405,7 +405,7 @@ fileprivate final class SelfInstallUserDriver: NSObject, SPUUserDriver {
             owner.begin(session)
             session.start()
         }
-        raiser.raiseOpenWindows()
+        raiser.adoptOpenWindows()
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) { standard.showUpdateReleaseNotes(with: downloadData) }

@@ -377,7 +377,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
         dateLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
         dateLabel.textColor = Appearance.secondaryInk
-        dateLabel.lineBreakMode = .byClipping
+        dateLabel.lineBreakMode = .byTruncatingTail
         dateLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         dateAfterLabels = dateLabel.leadingAnchor.constraint(equalTo: labelStack.trailingAnchor)
 

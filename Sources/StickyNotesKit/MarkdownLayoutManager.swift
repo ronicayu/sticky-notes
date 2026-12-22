@@ -49,7 +49,7 @@ extension NSLayoutManager {
         }
         storage.enumerateAttribute(.mdQuoteDepth, in: characters, options: []) { value, part, _ in
             guard let depth = value as? Int, depth > 0 else { return }
-            let run = withoutLeadingHidden(wholeRun(of: .mdQuoteDepth, at: part.location, in: storage), in: storage)
+            let run = wholeRun(of: .mdQuoteDepth, at: part.location, in: storage)
             Self.lineInk.setFill()
             for rect in lineRects(for: run, origin: origin, fullWidth: false, merged: true) {
                 for level in 0..<depth {
@@ -82,15 +82,6 @@ extension NSLayoutManager {
         var whole = NSRange(location: location, length: 0)
         _ = storage.attribute(key, at: location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
         return whole
-    }
-
-    /// A hidden marker at the start of a line is laid out at the end of the line above, so a
-    /// block that begins with one would seem to begin a line too early.
-    private func withoutLeadingHidden(_ run: NSRange, in storage: NSTextStorage) -> NSRange {
-        var hidden = NSRange(location: run.location, length: 0)
-        guard storage.attribute(.mdHidden, at: run.location, longestEffectiveRange: &hidden, in: run) != nil,
-              hidden.length < run.length else { return run }
-        return NSRange(location: NSMaxRange(hidden), length: run.length - hidden.length)
     }
 
     /// The line fragments of `characters`, in the view's coordinates, joined into one rectangle
