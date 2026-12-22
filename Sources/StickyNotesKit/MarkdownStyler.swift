@@ -242,7 +242,7 @@ enum MarkdownStyler {
     /// caret/selection currently sits inside the marker's scope. `range` limits
     /// the work to the text whose answer may have changed; nil means all of it.
     @discardableResult
-    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) -> Bool {
+    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange?, within range: NSRange? = nil) -> Bool {
         let full = NSRange(location: 0, length: storage.length)
         let scanned = range.map { NSIntersectionRange($0, full) } ?? full
         guard scanned.length > 0 else { return false }
@@ -251,7 +251,8 @@ enum MarkdownStyler {
         if !showsSource {
             storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
                 guard let scope = (value as? MarkerScope)?.range else { return }
-                if !selectionTouches(scope: scope, selection: selection) { desired.append(markerRange) }
+                if let selection, selectionTouches(scope: scope, selection: selection) { return }
+                desired.append(markerRange)
             }
         }
         var current: [NSRange] = []

@@ -72,6 +72,9 @@ final class SlashReplacement: NSObject {
     /// The selection the hidden markers were last worked out for. Markers away
     /// from it, and from what was restyled, are already right.
     private var visibilitySelection: NSRange?
+    /// Whether the markers around the caret show. Off while the window is not key: nobody
+    /// is editing then, so the note reads as finished text.
+    private(set) var showsMarkersAtCaret = true
     /// A full restyle was asked for during a composition and is done when it ends.
     private var restyleWaitsForComposition = false
     private var labelPanel: LabelCompletionPanel?
@@ -200,6 +203,14 @@ final class SlashReplacement: NSObject {
         rehideMarkers(restyled: nil, edit: nil)
     }
 
+    /// Follow the window's focus. When a click gives it focus the markers wait for the click to
+    /// end, or the text would move under the pointer before the caret is placed.
+    func setShowsMarkersAtCaret(_ shows: Bool, mouseIsDown: Bool = NSEvent.pressedMouseButtons != 0) {
+        guard shows != showsMarkersAtCaret else { return }
+        showsMarkersAtCaret = shows
+        if !(shows && mouseIsDown) { refreshMarkerVisibility() }
+    }
+
     /// `restyled` is the text whose attributes were just rewritten, which lost
     /// its hidden flags; `edit` is the change that came with it, so the old
     /// caret can be found in the new text.
@@ -214,7 +225,8 @@ final class SlashReplacement: NSObject {
         for range in dirty ?? [NSRange(location: 0, length: textStorage.length)] {
             // A restyled range lost its flags and has no glyphs yet, so it is always refreshed;
             // elsewhere only a change in what is hidden touches the layout.
-            let changed = MarkdownStyler.updateMarkerVisibility(in: textStorage, selection: selection, within: range)
+            let changed = MarkdownStyler.updateMarkerVisibility(
+                in: textStorage, selection: showsMarkersAtCaret ? selection : nil, within: range)
             guard changed || restyled.map({ NSIntersectionRange($0, range).length > 0 }) == true else { continue }
             layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
             touched = true

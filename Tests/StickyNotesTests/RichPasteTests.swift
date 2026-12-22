@@ -42,6 +42,29 @@ final class RichPasteTests: XCTestCase {
         XCTAssertEqual(converted(html, plain: "x"), "- one\n- two\n\t- inner\n\n1. first\n2. second")
     }
 
+    func testItemsWhoseTextIsAParagraphStayOneList() {
+        XCTAssertEqual(converted("<ul><li><p>one</p></li><li><p>two</p><ul><li><p>inner</p></li></ul></li></ul>"), "- one\n- two\n\t- inner")
+        XCTAssertEqual(converted("<ol><li><p>one</p></li><li><div>two</div></li></ol>"), "1. one\n2. two")
+        XCTAssertEqual(converted("<ul><li><p></p></li><li><p>two</p></li></ul>"), "- two")
+    }
+
+    func testAListAsGoogleDocsWritesIt() {
+        let item = { (text: String) in
+            "<li dir=\"ltr\" aria-level=\"1\"><p dir=\"ltr\" role=\"presentation\"><span style=\"font-weight:400\">\(text)</span></p></li>"
+        }
+        XCTAssertEqual(converted("<b style=\"font-weight:normal;\"><ul>\(item("one"))\(item("two"))</ul></b>"), "- one\n- two")
+    }
+
+    func testChecklistsKeepTheirBoxes() {
+        XCTAssertEqual(
+            converted("<ul><li><input type=\"checkbox\" checked> done</li><li><input class=\"checked\" type=\"checkbox\"> open</li></ul>"),
+            "- [x] done\n- [ ] open")
+        XCTAssertEqual(
+            converted("<ul><li role=\"checkbox\" aria-checked=\"true\"><p>done</p></li><li role=\"checkbox\" aria-checked=\"false\"><p>open</p></li></ul>"),
+            "- [x] done\n- [ ] open")
+        XCTAssertEqual(converted("<p><input type=\"checkbox\"> <b>not</b> a list</p>"), "**not** a list")
+    }
+
     func testCodeAndQuotes() {
         let html = "<p>Use <code>a*b</code> here</p><pre><code>let x = 1\nlet y = 2</code></pre><blockquote><p>said</p></blockquote>"
         XCTAssertEqual(converted(html, plain: "x"), "Use `a*b` here\n\n```\nlet x = 1\nlet y = 2\n```\n\n> said")

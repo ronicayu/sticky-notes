@@ -126,6 +126,19 @@ private struct HTMLConverter {
         }
     }
 
+    /// The end of a paragraph or a box. One that opens an item (`<li><p>text`) must
+    /// not part the item's marker from the text that is still to come.
+    private mutating func finishParagraph() {
+        if pendingMarker != nil, line.isEmpty { return }
+        finishBlock()
+    }
+
+    /// Make the bullet that is about to be written a task.
+    private mutating func markTask(done: Bool) {
+        guard let marker = pendingMarker, marker.hasSuffix("- "), line.isEmpty else { return }
+        pendingMarker = marker + (done ? "[x] " : "[ ] ")
+    }
+
     private func isItem(_ line: String) -> Bool {
         line.range(of: #"^\t*(- |\d+\. )"#, options: .regularExpression) != nil
     }
@@ -156,7 +169,7 @@ private struct HTMLConverter {
             finishBlock()
             heading = Int(String(name.last!))!
         case "p", "div", "section", "article", "header", "footer", "table", "tr", "figure", "figcaption", "main", "nav":
-            finishBlock()
+            finishParagraph()
         case "br":
             if preDepth > 0 { line += "\n" } else {
                 beginLineIfNeeded()
@@ -199,6 +212,13 @@ private struct HTMLConverter {
                 marker = "- "
             }
             pendingMarker = String(repeating: "\t", count: depth) + marker
+            if attribute("role", in: attributes)?.lowercased() == "checkbox" {
+                markTask(done: attribute("aria-checked", in: attributes)?.lowercased() == "true")
+            }
+        case "input":
+            if attribute("type", in: attributes)?.lowercased() == "checkbox" {
+                markTask(done: hasFlag("checked", in: attributes))
+            }
         case "a":
             if let target = attribute("href", in: attributes), let destination = RichPaste.linkDestination(target) {
                 beginLineIfNeeded()
@@ -225,7 +245,7 @@ private struct HTMLConverter {
             finishBlock()
             heading = 0
         case "p", "div", "section", "article", "header", "footer", "table", "tr", "figure", "figcaption", "main", "nav":
-            finishBlock()
+            finishParagraph()
         case "li":
             if pendingMarker == nil || !line.isEmpty { finishBlock() } else { pendingMarker = nil }
         case "ul", "ol":
@@ -312,6 +332,12 @@ private struct HTMLConverter {
     }
 
     // MARK: Attributes and entities
+
+    /// Whether an attribute that needs no value, such as `checked`, is there.
+    private func hasFlag(_ name: String, in tag: String) -> Bool {
+        let names = tag.replacingOccurrences(of: "\"[^\"]*\"|'[^']*'", with: "", options: .regularExpression)
+        return names.range(of: "(?i)\\s\(name)(?=[\\s=/]|$)", options: .regularExpression) != nil
+    }
 
     private func attribute(_ name: String, in tag: String) -> String? {
         let pattern = "(?i)\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"

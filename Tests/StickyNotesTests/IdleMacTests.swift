@@ -380,7 +380,7 @@ final class IdleMacTests: XCTestCase {
         let store = makeMac()
         // iCloud lists a file that is not on this Mac yet as a hidden placeholder.
         try Data().write(to: store.activeURL.appendingPathComponent(".note.md.icloud"))
-        let suite = "IdleMac-\(UUID().uuidString)"
+        let suite = root.appendingPathComponent("defaults").path
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
