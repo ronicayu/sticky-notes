@@ -51,12 +51,14 @@ final class UpdateWindowRaiser: NSObject {
     }
 
     func adopt(_ window: NSWindow, alwaysRaised raised: Bool) {
-        guard adopted.object(forKey: window) == nil, !alwaysRaised.contains(window), isUpdateWindow(window) else { return }
+        guard !alwaysRaised.contains(window), isUpdateWindow(window) else { return }
         if raised {
+            // The window may have been seen on screen first, and follow the usual rule by now.
+            adopted.removeObject(forKey: window)
             alwaysRaised.add(window)
             window.level = AppWindowPlacement.raisedLevel
             window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
-        } else {
+        } else if adopted.object(forKey: window) == nil {
             let isAppActive = isAppActive
             adopted.setObject(
                 AppWindowPlacement(window: window, isAppActive: { MainActor.assumeIsolated { isAppActive() } }),

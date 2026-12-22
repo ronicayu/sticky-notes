@@ -135,6 +135,17 @@ import XCTest
         XCTAssertGreaterThan(question.level.rawValue, NSWindow.Level.floating.rawValue)
     }
 
+    func testTheQuestionIsRaisedEvenWhenItWasSeenOnScreenFirst() {
+        let question = makeWindow()
+        let raiser = UpdateWindowRaiser(isUpdateWindow: { $0 === question }, isAppActive: { false })
+        autoreleasepool {
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: question)
+            raiser.adopt(question, alwaysRaised: true)
+        }
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertGreaterThan(question.level.rawValue, NSWindow.Level.floating.rawValue)
+    }
+
     func testTheAppsOwnWindowsAreNotTakenForUpdateWindows() throws {
         let controller = open("text")
         XCTAssertFalse(UpdateWindowRaiser.belongsToSparkle(try XCTUnwrap(controller.window)))
