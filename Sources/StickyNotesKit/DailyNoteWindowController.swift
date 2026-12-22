@@ -144,6 +144,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         window.delegate = self
         applyMinimumHeight(collapsed: state.collapsed)
         editor.onTextChange = { [weak self] text in self?.dailyDocument.setBody(text) }
+        editor.setShowsMarkersAtCaret(window.isKeyWindow)
 
         setupLayout()
         closeButton.target = self
@@ -689,6 +690,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
 
     func windowDidBecomeKey(_ notification: Notification) {
         placement.raisedWhileKey = true
+        editor.setShowsMarkersAtCaret(true)
         updateAlpha()
     }
 
@@ -696,6 +698,7 @@ final class DailyNoteWindowController: NSWindowController, NSWindowDelegate, Not
         placement.raisedWhileKey = false
         updateAlpha()
         editor.endComposition()
+        editor.setShowsMarkersAtCaret(false)
         dailyDocument.blur()
     }
 }

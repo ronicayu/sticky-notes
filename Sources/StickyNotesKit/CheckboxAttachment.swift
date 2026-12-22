@@ -77,13 +77,21 @@ final class TodoTextView: NSTextView {
             let cbSize: CGFloat = 13
             let cbRect = NSRect(
                 x: markerRect.minX + 1,
-                y: markerRect.minY + (markerRect.height - cbSize) / 2,
+                y: middleOfText(at: range.location, lm: lm, storage: storage) - cbSize / 2,
                 width: cbSize,
                 height: cbSize
             )
             if !cbRect.intersects(dirtyRect) { return }
             drawCheckbox(in: cbRect, checked: isChecked)
         }
+    }
+
+    /// The height at which the letters of the line at `location` are centred, in view
+    /// coordinates. The line's own rectangle is no guide: its extra height is all above
+    /// the text.
+    private func middleOfText(at location: Int, lm: NSLayoutManager, storage: NSTextStorage) -> CGFloat {
+        let font = storage.attribute(.font, at: location, effectiveRange: nil) as? NSFont
+        return textContainerOrigin.y + lm.baseline(atCharacter: location) - (font?.capHeight ?? 9) / 2
     }
 
     private func drawCheckbox(in rect: NSRect, checked: Bool) {

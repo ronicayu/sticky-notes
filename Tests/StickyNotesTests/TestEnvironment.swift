@@ -18,7 +18,8 @@ final class ManualClock: AppClock {
 
 /// `Settings` over a throwaway `UserDefaults` suite and two temp folders, so a
 /// test never reads or writes the developer's real preferences or storage.
-/// Call `tearDown()` when done: suites persist as plist files otherwise.
+/// The suite is named by a path, so its plist lies in the temp folder: one in
+/// `~/Library/Preferences` would stay there, emptied, after its domain is removed.
 final class IsolatedSettings {
     let settings: Settings
     /// Stands in for `~/Library/Application Support`.
@@ -29,9 +30,9 @@ final class IsolatedSettings {
     private let directory: URL
 
     init() {
-        suiteName = "StickyNotesTests-\(UUID().uuidString)"
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("IsolatedSettings-\(UUID().uuidString)", isDirectory: true)
+        suiteName = directory.appendingPathComponent("defaults").path
         localRoot = directory.appendingPathComponent("local", isDirectory: true)
         iCloudRoot = directory.appendingPathComponent("icloud", isDirectory: true)
         try? FileManager.default.createDirectory(at: localRoot, withIntermediateDirectories: true)

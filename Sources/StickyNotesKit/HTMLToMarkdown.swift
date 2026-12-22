@@ -31,6 +31,8 @@ private struct HTMLConverter {
     private var inCode = false
     private var plainBold: [Bool] = []
     private var startsNewList = false
+    /// The line being written opens a list item.
+    private var lineIsItem = false
 
     mutating func run(_ html: String) {
         var index = html.startIndex
@@ -83,7 +85,7 @@ private struct HTMLConverter {
             line += value
             return
         }
-        value = value.replacingOccurrences(of: #"[ \t\r\n\u{00A0}]+"#, with: " ", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"[ \t\r\n\x{00A0}]+"#, with: " ", options: .regularExpression)
         if wroteSpace && value.hasPrefix(" ") { value.removeFirst() }
         guard !value.isEmpty else { return }
         beginLineIfNeeded()
@@ -95,19 +97,22 @@ private struct HTMLConverter {
         if let marker = pendingMarker {
             line = marker + line
             pendingMarker = nil
+            lineIsItem = true
         }
     }
 
     private mutating func finishBlock() {
         beginLineIfNeeded()
         var text = line
+        let isItemLine = lineIsItem
         line = ""
+        lineIsItem = false
         wroteSpace = true
         links.removeAll()
         marks.removeAll()
         if preDepth == 0 { text = text.trimmingCharacters(in: CharacterSet(charactersIn: " ")) }
         guard !text.isEmpty else { return }
-        if heading > 0 {
+        if heading > 0, !isItemLine {
             text = String(repeating: "#", count: heading) + " " + text
         } else if !text.hasPrefix("\t"), !text.hasPrefix("- "), text.range(of: #"^\d+\. "#, options: .regularExpression) == nil {
             text = RichPaste.escapeBlockStart(text)
@@ -124,6 +129,19 @@ private struct HTMLConverter {
         } else {
             blocks.append(text)
         }
+    }
+
+    /// The end of a paragraph or a box. One that opens an item (`<li><p>text`) must
+    /// not part the item's marker from the text that is still to come.
+    private mutating func finishParagraph() {
+        if pendingMarker != nil, line.isEmpty { return }
+        finishBlock()
+    }
+
+    /// Make the bullet that is about to be written a task.
+    private mutating func markTask(done: Bool) {
+        guard let marker = pendingMarker, marker.hasSuffix("- "), line.isEmpty else { return }
+        pendingMarker = marker + (done ? "[x] " : "[ ] ")
     }
 
     private func isItem(_ line: String) -> Bool {
@@ -153,12 +171,12 @@ private struct HTMLConverter {
     private mutating func open(_ name: String, attributes: String) {
         switch name {
         case "h1", "h2", "h3", "h4", "h5", "h6":
-            finishBlock()
+            finishParagraph()
             heading = Int(String(name.last!))!
         case "p", "div", "section", "article", "header", "footer", "table", "tr", "figure", "figcaption", "main", "nav":
-            finishBlock()
+            finishParagraph()
         case "br":
-            if preDepth > 0 { line += "\n" } else {
+            if preDepth > 0 { line += "\n" } else if pendingMarker == nil || !line.isEmpty {
                 beginLineIfNeeded()
                 line += "  \n"
                 wroteSpace = true
@@ -177,7 +195,7 @@ private struct HTMLConverter {
         case "code":
             if preDepth == 0 { inlineOpen("`"); inCode = true }
         case "pre":
-            finishBlock()
+            finishParagraph()
             preDepth += 1
             line = ""
         case "blockquote":
@@ -199,6 +217,13 @@ private struct HTMLConverter {
                 marker = "- "
             }
             pendingMarker = String(repeating: "\t", count: depth) + marker
+            if attribute("role", in: attributes)?.lowercased() == "checkbox" {
+                markTask(done: attribute("aria-checked", in: attributes)?.lowercased() == "true")
+            }
+        case "input":
+            if attribute("type", in: attributes)?.lowercased() == "checkbox" {
+                markTask(done: hasFlag("checked", in: attributes))
+            }
         case "a":
             if let target = attribute("href", in: attributes), let destination = RichPaste.linkDestination(target) {
                 beginLineIfNeeded()
@@ -225,7 +250,7 @@ private struct HTMLConverter {
             finishBlock()
             heading = 0
         case "p", "div", "section", "article", "header", "footer", "table", "tr", "figure", "figcaption", "main", "nav":
-            finishBlock()
+            finishParagraph()
         case "li":
             if pendingMarker == nil || !line.isEmpty { finishBlock() } else { pendingMarker = nil }
         case "ul", "ol":
@@ -313,8 +338,14 @@ private struct HTMLConverter {
 
     // MARK: Attributes and entities
 
+    /// Whether an attribute that needs no value, such as `checked`, is there.
+    private func hasFlag(_ name: String, in tag: String) -> Bool {
+        let names = tag.replacingOccurrences(of: "\"[^\"]*\"|'[^']*'", with: "", options: .regularExpression)
+        return names.range(of: "(?i)\\s\(name)(?=[\\s=/]|$)", options: .regularExpression) != nil
+    }
+
     private func attribute(_ name: String, in tag: String) -> String? {
-        let pattern = "(?i)\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        let pattern = "(?i)(?<![\\w-])\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
         for group in 1...3 where match.range(at: group).location != NSNotFound {

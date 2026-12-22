@@ -376,6 +376,7 @@ fileprivate final class SelfUpdateSession: NSObject, URLSessionDownloadDelegate 
 fileprivate final class SelfInstallUserDriver: NSObject, SPUUserDriver {
     private let standard: SPUStandardUserDriver
     private let bundle: Bundle
+    private let raiser = UpdateWindowRaiser()
     weak var owner: UpdateService?
 
     init(standard: SPUStandardUserDriver, bundle: Bundle) {
@@ -385,10 +386,12 @@ fileprivate final class SelfInstallUserDriver: NSObject, SPUUserDriver {
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         standard.show(request, reply: reply)
+        raiser.adoptOpenWindows(alwaysRaised: true)
     }
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
         standard.showUserInitiatedUpdateCheck(cancellation: cancellation)
+        raiser.adoptOpenWindows()
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
@@ -402,6 +405,7 @@ fileprivate final class SelfInstallUserDriver: NSObject, SPUUserDriver {
             owner.begin(session)
             session.start()
         }
+        raiser.adoptOpenWindows()
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) { standard.showUpdateReleaseNotes(with: downloadData) }

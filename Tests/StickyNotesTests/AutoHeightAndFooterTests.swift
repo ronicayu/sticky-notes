@@ -86,6 +86,7 @@ private final class Counter: @unchecked Sendable { var count = 0 }
         let text = lines(4) + "\n[the page](\(address))\nafter"
         let controller = makeNote(text: text, top: 800, height: 200)
         let window = try XCTUnwrap(controller.window)
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: controller.window))
         controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
         controller.fitHeightToText()
         let hidden = window.frame.height

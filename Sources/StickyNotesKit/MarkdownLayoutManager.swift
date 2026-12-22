@@ -1,5 +1,13 @@
 import AppKit
 
+extension NSLayoutManager {
+    /// The baseline of the line that holds the character, in the text container's coordinates.
+    func baseline(atCharacter location: Int) -> CGFloat {
+        let glyph = glyphIndexForCharacter(at: location)
+        return lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + self.location(forGlyphAt: glyph).y
+    }
+}
+
 /// Draws what the styler marks but cannot paint with a text attribute: the tinted block behind
 /// code, the bar beside a quote, the line of a horizontal rule and the rounded tint behind a code
 /// span. All of it sits behind the text and is drawn from the layout the text already has, so
@@ -63,8 +71,9 @@ import AppKit
         storage.enumerateAttribute(.mdInlineCode, in: characters, options: []) { value, run, _ in
             guard value != nil else { return }
             Self.spanTint.setFill()
-            for rect in glyphRects(for: run, origin: origin) {
-                NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: 1), xRadius: 3, yRadius: 3).fill()
+            let font = storage.attribute(.font, at: run.location, effectiveRange: nil) as? NSFont
+            for rect in glyphRects(for: run, font: font, origin: origin) {
+                NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3).fill()
             }
         }
     }
@@ -93,15 +102,20 @@ import AppKit
         return rects
     }
 
-    /// The rectangles that the glyphs of `characters` take on each line they are set on.
-    private func glyphRects(for characters: NSRange, origin: NSPoint) -> [NSRect] {
+    /// The rectangles that the glyphs of `characters` take on each line they are set on: as high
+    /// as the font, because the line's extra height is all above the text.
+    private func glyphRects(for characters: NSRange, font: NSFont?, origin: NSPoint) -> [NSRect] {
         let glyphs = glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
         var rects: [NSRect] = []
-        enumerateLineFragments(forGlyphRange: glyphs) { _, _, container, lineGlyphs, _ in
+        enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, container, lineGlyphs, _ in
             let part = NSIntersectionRange(lineGlyphs, glyphs)
             guard part.length > 0 else { return }
             var rect = self.boundingRect(forGlyphRange: part, in: container)
             guard !rect.isEmpty else { return }
+            if let font {
+                rect.origin.y = fragment.minY + self.location(forGlyphAt: part.location).y - font.ascender
+                rect.size.height = font.ascender - font.descender
+            }
             rect.origin.x += origin.x
             rect.origin.y += origin.y
             rects.append(rect)

@@ -242,7 +242,7 @@ enum MarkdownStyler {
     /// caret/selection currently sits inside the marker's scope. `range` limits
     /// the work to the text whose answer may have changed; nil means all of it.
     @discardableResult
-    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange, within range: NSRange? = nil) -> Bool {
+    static func updateMarkerVisibility(in storage: NSTextStorage, selection: NSRange?, within range: NSRange? = nil) -> Bool {
         let full = NSRange(location: 0, length: storage.length)
         let scanned = range.map { NSIntersectionRange($0, full) } ?? full
         guard scanned.length > 0 else { return false }
@@ -251,7 +251,8 @@ enum MarkdownStyler {
         if !showsSource {
             storage.enumerateAttribute(.mdMarkerScope, in: scanned, options: []) { value, markerRange, _ in
                 guard let scope = (value as? MarkerScope)?.range else { return }
-                if !selectionTouches(scope: scope, selection: selection) { desired.append(markerRange) }
+                if let selection, selectionTouches(scope: scope, selection: selection) { return }
+                desired.append(markerRange)
             }
         }
         var current: [NSRange] = []
@@ -806,7 +807,7 @@ final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
                     prop = .controlCharacter
                     modified = true
                 } else if attributes[.mdHidden] != nil {
-                    prop = .null
+                    prop = Self.startsParagraph(hiddenAt: charIndex, in: storage) ? .controlCharacter : .null
                     modified = true
                 } else if attributes[.mdBullet] != nil {
                     if bulletGlyph == nil {
@@ -838,14 +839,27 @@ final class HiddenMarkerLayoutDelegate: NSObject, NSLayoutManagerDelegate {
         return glyphRange.length
     }
 
-    /// A hidden indent takes no room, so the item sits at the indent its paragraph asks for.
+    /// Whether the hidden run at `index` opens its paragraph. A null glyph there is laid out at the
+    /// end of the line above, and both lines then lose the spacing between them, so the text below
+    /// would move each time the marker shows or hides. A control character stays on its own line.
+    private static func startsParagraph(hiddenAt index: Int, in storage: NSTextStorage) -> Bool {
+        var run = NSRange(location: index, length: 0)
+        _ = storage.attribute(
+            .mdHidden, at: index, longestEffectiveRange: &run, in: NSRange(location: 0, length: storage.length))
+        guard run.location > 0 else { return true }
+        let before = (storage.string as NSString).character(at: run.location - 1)
+        return before == 0x0A || before == 0x0D || before == 0x2029
+    }
+
+    /// A hidden indent or marker takes no room, so the text sits at the indent its paragraph asks for.
     func layoutManager(
         _ layoutManager: NSLayoutManager,
         shouldUse action: NSLayoutManager.ControlCharacterAction,
         forControlCharacterAt charIndex: Int
     ) -> NSLayoutManager.ControlCharacterAction {
         guard let storage = layoutManager.textStorage, charIndex < storage.length,
-              storage.attribute(.mdIndent, at: charIndex, effectiveRange: nil) != nil else { return action }
+              storage.attribute(.mdIndent, at: charIndex, effectiveRange: nil) != nil
+                || storage.attribute(.mdHidden, at: charIndex, effectiveRange: nil) != nil else { return action }
         return .zeroAdvancement
     }
 }

@@ -108,6 +108,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     /// Zero while the merge mark is hidden, so that it takes no room from the label chips.
     private let versionsWidth: NSLayoutConstraint
     let labelStack: NSStackView
+    /// The gap between the chips and the date: none while there are no chips.
+    private let dateAfterLabels: NSLayoutConstraint
     /// Container that holds titleField + scrollView + footer. We collapse the
     /// note by forcing this view's height to 0; otherwise its subviews'
     /// constraints would keep dictating the window's minimum content height.
@@ -183,6 +185,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private static let bodyBottomGap: CGFloat = 2
     private static let footerHeight: CGFloat = chromeHitSize
     private static let footerBottomInset: CGFloat = 7
+    /// Where the body's text starts: the scroll view's inset plus the 5 pt of padding a
+    /// text container adds. The title and the footer line up with it.
+    private static let textInset: CGFloat = 19
     /// Room kept between a note that grew with its text and the edge of the screen.
     static let autoHeightMargin: CGFloat = 40
     /// Lines of body text an expanded note always shows.
@@ -372,7 +377,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
         dateLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
         dateLabel.textColor = Appearance.secondaryInk
-        dateLabel.lineBreakMode = .byClipping
+        dateLabel.lineBreakMode = .byTruncatingTail
+        dateLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        dateAfterLabels = dateLabel.leadingAnchor.constraint(equalTo: labelStack.trailingAnchor)
 
         footerView = NSView()
         footerView.translatesAutoresizingMaskIntoConstraints = false
@@ -450,13 +457,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             resizeGrip.widthAnchor.constraint(equalToConstant: 18),
             resizeGrip.heightAnchor.constraint(equalToConstant: 18),
 
-            titleLabel.leadingAnchor.constraint(equalTo: dragZone.leadingAnchor, constant: 14),
+            titleLabel.leadingAnchor.constraint(equalTo: dragZone.leadingAnchor, constant: NoteWindowController.textInset),
             titleLabel.trailingAnchor.constraint(equalTo: dragZone.trailingAnchor, constant: -14),
             titleLabel.topAnchor.constraint(equalTo: dragZone.topAnchor),
             titleLabel.bottomAnchor.constraint(equalTo: dragZone.bottomAnchor),
 
             // Expanded title field sits at the top of the body container.
-            titleField.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 14),
+            titleField.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: NoteWindowController.textInset),
             titleField.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -14),
             titleField.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
             titleHeightConstraint,
@@ -468,12 +475,13 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             scrollView.bottomAnchor.constraint(equalTo: footerView.topAnchor, constant: -NoteWindowController.bodyBottomGap),
 
             // Footer at the bottom of the body container.
-            footerView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 14),
+            footerView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: NoteWindowController.textInset),
             footerView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -14),
             footerView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -NoteWindowController.footerBottomInset),
             footerView.heightAnchor.constraint(equalToConstant: NoteWindowController.footerHeight),
 
-            dateLabel.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
+            dateAfterLabels,
+            dateLabel.trailingAnchor.constraint(lessThanOrEqualTo: versionsButton.leadingAnchor, constant: -6),
             dateLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
 
             labelButton.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
@@ -481,7 +489,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             labelButton.widthAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
             labelButton.heightAnchor.constraint(equalToConstant: NoteWindowController.chromeHitSize),
 
-            labelStack.leadingAnchor.constraint(equalTo: dateLabel.trailingAnchor, constant: 6),
+            // The chips stay when the date fades out, so they come first: nothing moves and
+            // no gap is left.
+            labelStack.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
             versionsButton.trailingAnchor.constraint(equalTo: labelButton.leadingAnchor),
             versionsButton.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
             versionsWidth,
@@ -511,6 +521,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             self.scheduleAutoHeight()
         }
         editor.onLayoutChange = { [weak self] in self?.scheduleAutoHeight(growOnly: true) }
+        editor.setShowsMarkersAtCaret(window.isKeyWindow)
         editor.onMoveUpFromFirstLine = { [weak self] in self?.focusTitle() }
         editor.labelProvider = { [weak store] in store?.allLabels() ?? [] }
         editor.onLabelTyped = { [weak self] name in self?.addLabel(name) }
@@ -1250,6 +1261,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     func windowDidBecomeKey(_ notification: Notification) {
         placement.raisedWhileKey = true
+        editor.setShowsMarkersAtCaret(true)
         updateAlpha()
         updateChromeVisibility()
     }
@@ -1268,6 +1280,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         scheduleAutoHeight()
         editor.dismissLabelCompletion()
         editor.endComposition()
+        editor.setShowsMarkersAtCaret(false)
         noteDocument.blur()
     }
 
@@ -1670,6 +1683,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             }
             labelStack.addArrangedSubview(chip)
         }
+        dateAfterLabels.constant = note.labels.isEmpty ? 0 : 6
     }
 
     private func addLabel(_ raw: String) {

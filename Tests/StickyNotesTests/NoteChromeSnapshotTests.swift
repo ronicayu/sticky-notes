@@ -74,7 +74,7 @@ import XCTest
 
     func testTheWelcomeNoteWithAllFourTasksDone() throws {
         NSApp.appearance = NSAppearance(named: .aqua)
-        let suite = "ChromeSnapshot-\(UUID().uuidString)"
+        let suite = root.appendingPathComponent("defaults").path
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let welcome = try XCTUnwrap(WelcomeNote.makeIfNeeded(store: store, defaults: defaults))

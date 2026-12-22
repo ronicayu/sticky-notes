@@ -14,7 +14,7 @@ final class WelcomeNoteTests: XCTestCase {
 
         // A real suite, so the "only ever once" flag is genuinely exercised
         // without touching the developer's own preferences.
-        suiteName = "WelcomeNoteTests-\(UUID().uuidString)"
+        suiteName = root.appendingPathComponent("defaults").path
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     }
 
