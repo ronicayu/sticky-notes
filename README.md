@@ -2,7 +2,7 @@
 
 A lightweight macOS sticky notes app that floats over every window, captures notes instantly via a global hotkey, and lets you tidy them up at your own pace.
 
-Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/sindresorhus/KeyboardShortcuts) for the global hotkeys and [`swift-markdown`](https://github.com/apple/swift-markdown) for the live-preview parser.
+Built with AppKit. Three dependencies: [`KeyboardShortcuts`](https://github.com/sindresorhus/KeyboardShortcuts) for the global hotkeys, [`swift-markdown`](https://github.com/apple/swift-markdown) for the live-preview parser and [`Sparkle`](https://sparkle-project.org) for updates.
 
 ## Features
 
@@ -12,8 +12,8 @@ Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/si
   - `⌘⇧L` — open the Notes panel (active + archived)
   - `⌘⇧H` — hide/show all notes
 - **Quick switcher** — `⌘⇧F` opens a Spotlight-style palette that searches titles, labels, and text across active *and* archived notes. Arrows to move, `↩` to open, `esc` to close, and a preview pane shows the highlighted note. Type `#label` to narrow to a label. Picking an archived note restores it. If nothing matches, `↩` creates a note titled with what you typed — `⌥↩` creates even when there are matches.
-- **Floating windows** — every note stays above all other windows and follows you across Spaces.
-- **Live Markdown** — `# heading`, `**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `- list`. Markers hide automatically when the cursor is not inside the element, like Obsidian / TickTick live preview.
+- **Floating windows** — a note stays above all other windows, follows you across Spaces and shows over full-screen apps (**Show Over Full-Screen Apps** turns that off). **Hide Notes While Screen Sharing** keeps notes off a shared screen; it is off by default.
+- **Live Markdown** — `# heading`, `**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, nested and numbered lists, tasks, quotes, code blocks, rules and tables. Markers show only where the caret is, and not at all in a note you are not editing. **Show Markdown Source** (`⌥⌘U`) shows the plain text.
 - **Links** — bare URLs and `[text](url)` render as links. `⌘`-click one to open it, or click it in a note that isn't focused. Pasting a URL over selected text turns the selection into a markdown link.
 - **Editor shortcuts** — `⌘B` / `⌘I` / `⌘E` wrap the selection in bold, italic, or code (press again to unwrap). `⌘↩` turns the current line into a task, then checks and unchecks it. `⇥` / `⇧⇥` indent and outdent list items. `↩` continues a list and exits it on an empty item.
 - **More editor keys** — `⇧⌘X` strikethrough, `⌥⌘1`–`⌥⌘6` headings 1 to 6 (press again to remove), `⌥⌘K` link (wraps the selection, and takes a URL from the clipboard). Right-click the text for the same commands in a Format menu. Typing `[[` lists your notes and their aliases; picking one writes the link, `[[Title|alias]]` for an alias.
@@ -29,7 +29,7 @@ Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/si
 - **Auto-fade** — notes dim when not focused, snap back to full opacity on hover or focus.
 - **Dark mode** — notes follow the system appearance, with deep desaturated paper rather than dimmed pastels. The stored color name doesn't change, so a note is the same color on a light Mac and a dark one.
 - **Tidy desk** — dragging a note snaps it to screen edges and to nearby notes (hold `⌥` to place it freely). **Arrange Notes** in the menu bar packs everything into a grid or a cascade.
-- **Float level** — per note, from the palette button: float above every app (the default) or stick to the desktop, classic-Stickies style.
+- **Float level** — per note, with the pin button or `⌥⌘F`: float above every app (the default) or stick to the desktop, classic-Stickies style. **Float All Notes** and **Put All Notes on Desk** move every note at once, and `⌥⌘T` makes a note translucent.
 - **Auto-save** — every edit, move, resize, recolor, and collapse is debounced and persisted to disk as a per-note Markdown file.
 - **Notes panel** — lists every active and archived note with previews, plus search, a label filter, and sorting by last edited / created / title / color. `↩` opens the selected note, `⌘⌫` archives it. Restore or permanently delete archived notes.
 - **Labels** — tag a note by typing `#label`, with autocomplete. Hide a whole label's notes from the menu bar (**Show Labels**) to put `#work` away for the evening without archiving anything.
@@ -38,7 +38,7 @@ Built with AppKit. Two dependencies: [`KeyboardShortcuts`](https://github.com/si
 - **Daily note** — open today's Obsidian daily note as a floating window; it rolls over to the new day on its own.
 - **Launch at login** — toggle from Settings.
 - **Recoverable delete** — "Delete permanently" moves a note to a **Trash** tab in the notes panel, where it stays put-back-able for 30 days before being swept on launch.
-- **Conflict-safe sync** — when two Macs edit the same note before syncing, the versions are merged rather than one silently winning: the newest leads and every other version's text is appended under a dated divider. Labels are unioned.
+- **Conflict-safe sync** — a Mac that did not edit a note never writes it, even with the app open on two Macs. When two Macs did edit the same note before syncing, no version silently wins: a merge leads with the newest, appends every other version's text under a dated divider and unions the labels. A note with versions this Mac may not merge on its own shows a small merge mark; click it, or use **Note > Merge Other Versions**.
 - **Accessibility** — icon-only controls carry VoiceOver labels, and Reduce Motion and Reduce Transparency are respected: animations become instant, and unfocused notes stay fully opaque.
 - **Local-first storage** — notes are plain files under `~/Library/Application Support/StickyNotes/` (or your iCloud Drive folder / Obsidian vault).
 
